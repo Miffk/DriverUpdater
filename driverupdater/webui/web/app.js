@@ -268,6 +268,32 @@
         icon('external'), it.site ? 'Сайт ' + it.site.name : 'Найти');
     }
 
+    const card = h('article', {
+      class: 'dev c-' + grp + (isOpen ? ' open' : '') + (sel ? ' selected' : ''),
+    },
+    h('div', {
+      class: 'dev-row', tabindex: '0', role: 'button', 'aria-expanded': String(isOpen),
+      onclick: () => toggleOpen(it.id, card),
+      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleOpen(it.id, card); } },
+    },
+    h('div', { class: 'tile' }, icon(Icons.forClass(it.cls))),
+    h('div', { style: 'min-width:0' }, h('div', { class: 'name', title: it.name }, it.name), sub),
+    meta,
+    h('div', { class: 'ctl' }, ctl || ''),
+    icon('chevron', 'chev')),
+    h('div', { class: 'dev-more' }));
+    card._item = it;
+    card._grp = grp;
+    if (isOpen) fillDetails(card);
+    return card;
+  }
+
+  // Подробности создаются только когда карточку раскрыли: при сотнях устройств это
+  // в разы уменьшает число элементов на странице и нагрузку на слабые ПК.
+  function fillDetails(card) {
+    const more = card.querySelector('.dev-more');
+    if (more.childNodes.length) return;
+    const it = card._item, grp = card._grp, cur = it.current;
     const facts = h('dl', { class: 'facts' });
     const fact = (k, v) => v && facts.append(h('dt', {}, k), h('dd', {}, v));
     fact('Тип устройства', it.clsTitle);
@@ -299,29 +325,13 @@
         it.site ? 'Найти этот драйвер на сайте ' + it.site.name : 'Найти драйвер в интернете'));
     }
 
-    const card = h('article', {
-      class: 'dev c-' + grp + (isOpen ? ' open' : '') + (sel ? ' selected' : ''),
-      style: 'animation-delay:' + delay + 'ms',
-    },
-    h('div', {
-      class: 'dev-row', tabindex: '0', role: 'button', 'aria-expanded': String(isOpen),
-      onclick: () => toggleOpen(it.id, card),
-      onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleOpen(it.id, card); } },
-    },
-    h('div', { class: 'tile' }, icon(Icons.forClass(it.cls))),
-    h('div', { style: 'min-width:0' }, h('div', { class: 'name', title: it.name }, it.name), sub),
-    meta,
-    h('div', { class: 'ctl' }, ctl || ''),
-    icon('chevron', 'chev')),
-    h('div', { class: 'dev-more' }, h('div', {},
-      h('div', { class: 'why' },
-        h('div', { class: 'label' }, icon('info'), 'Почему — ' + (GROUP_BY_KEY[grp] || {}).title),
-        h('p', {}, it.reason), facts, actions.childNodes.length ? actions : null))));
-    return card;
+    more.append(h('div', { class: 'why' },
+      h('div', { class: 'label' }, icon('info'), 'Почему — ' + (GROUP_BY_KEY[grp] || {}).title),
+      h('p', {}, it.reason), facts, actions.childNodes.length ? actions : null));
   }
 
   function toggleOpen(id, card) {
-    if (S.open.has(id)) S.open.delete(id); else S.open.add(id);
+    if (S.open.has(id)) S.open.delete(id); else { S.open.add(id); fillDetails(card); }
     card.classList.toggle('open', S.open.has(id));
     card.querySelector('.dev-row').setAttribute('aria-expanded', String(S.open.has(id)));
   }
@@ -514,6 +524,7 @@
   // Этапы установки одного драйвера: название и доля общего пути (для общего процента).
   const STAGES = {
     waiting: { label: 'В очереди', from: 0, to: 0 },
+    ready: { label: 'Скачано', from: 0.6, to: 0.6 },
     download: { label: 'Скачивание', from: 0, to: 0.6 },
     verify: { label: 'Проверка подписи', from: 0.6, to: 0.65 },
     extract: { label: 'Распаковка', from: 0.65, to: 0.7 },
@@ -598,7 +609,16 @@
       updateOverall();
       return;
     }
-    if (d.state === 'waiting') return;
+    if (d.state === 'waiting') {
+      if (d.stage === 'ready') { // скачано заранее, установка — позже
+        li.dataset.state = 'waiting';
+        li.querySelector('.stage').textContent = 'Скачано';
+        li.querySelector('.msg').textContent = 'ждёт установки';
+        I.frac[d.key] = STAGES.ready.from;
+        updateOverall();
+      }
+      return;
+    }
 
     // running
     const stage = d.stage || 'install';

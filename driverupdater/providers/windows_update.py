@@ -38,8 +38,9 @@ $out = foreach ($u in $res.Updates) {
 ConvertTo-Json -InputObject @($out) -Depth 3 -Compress
 """
 
-# Ставим по одному обновлению, чтобы показывать этап каждого: скачивание → установка → итог.
-# Строки «@@{json}» читает powershell.run_stream().
+# Сначала скачиваем ВСЕ обновления (пока интернет точно есть), потом ставим по одному —
+# в порядке списка $ids (сетевые драйверы программа кладёт в конец: после их установки
+# связь может на время пропасть). Строки «@@{json}» читает powershell.run_stream().
 INSTALL_SCRIPT = r"""
 function Say($o) { [Console]::Out.WriteLine('@@' + (ConvertTo-Json -InputObject $o -Compress)); [Console]::Out.Flush() }
 $ids = @(__IDS__)
@@ -47,22 +48,39 @@ $session  = New-Object -ComObject Microsoft.Update.Session
 $session.ClientApplicationID = 'DriverUpdater'
 $searcher = $session.CreateUpdateSearcher()
 $res = $searcher.Search("IsInstalled=0 and Type='Driver'")
-foreach ($u in $res.Updates) {
-  $id = [string]$u.Identity.UpdateID
-  if (-not ($ids -contains $id)) { continue }
+$byId = @{}
+foreach ($u in $res.Updates) { $byId[[string]$u.Identity.UpdateID] = $u }
+$todo = @($ids | Where-Object { $byId.ContainsKey($_) })
+
+foreach ($id in $todo) {
+  $u = $byId[$id]
   if (-not $u.EulaAccepted) { $u.AcceptEula() }
+  if ($u.IsDownloaded) { Say ([ordered]@{ update_id = $id; stage = 'downloaded' }); continue }
   $one = New-Object -ComObject Microsoft.Update.UpdateColl
   [void]$one.Add($u)
   Say ([ordered]@{ update_id = $id; stage = 'download' })
-  $dl = $session.CreateUpdateDownloader(); $dl.Updates = $one; [void]$dl.Download()
+  $dl = $session.CreateUpdateDownloader(); $dl.Updates = $one
+  try { [void]$dl.Download() } catch {}
+  Say ([ordered]@{ update_id = $id; stage = 'downloaded' })
+}
+
+foreach ($id in $todo) {
+  $u = $byId[$id]
+  $one = New-Object -ComObject Microsoft.Update.UpdateColl
+  [void]$one.Add($u)
   Say ([ordered]@{ update_id = $id; stage = 'install' })
-  $inst = $session.CreateUpdateInstaller(); $inst.Updates = $one
-  $r = $inst.Install()
-  $ur = $r.GetUpdateResult(0)
-  Say ([ordered]@{
-    update_id = $id; stage = 'result'; title = [string]$u.Title
-    result_code = [int]$ur.ResultCode; hresult = [int64]$ur.HResult; reboot_required = [bool]$ur.RebootRequired
-  })
+  try {
+    $inst = $session.CreateUpdateInstaller(); $inst.Updates = $one
+    $r = $inst.Install()
+    $ur = $r.GetUpdateResult(0)
+    Say ([ordered]@{
+      update_id = $id; stage = 'result'; title = [string]$u.Title
+      result_code = [int]$ur.ResultCode; hresult = [int64]$ur.HResult; reboot_required = [bool]$ur.RebootRequired
+    })
+  } catch {
+    Say ([ordered]@{ update_id = $id; stage = 'result'; title = [string]$u.Title
+      result_code = 4; hresult = [int64]$_.Exception.HResult; reboot_required = $false })
+  }
 }
 """
 

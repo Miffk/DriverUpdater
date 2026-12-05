@@ -42,7 +42,10 @@ def display_name(d: Device) -> str:
     if generic and vendor:
         what = "Видеокарта" if classify.is_basic_display(d) else (d.name or "Устройство")
         return f"{what} {vendor}"
-    return d.name or d.instance_id
+    if not d.name:  # у устройства нет названия — показываем, что это, а не внутренний путь Windows
+        code = (d.hardware_ids[0] if d.hardware_ids else d.instance_id).split("&REV_")[0]
+        return f"{classify.class_title(classify.effective_class(d))} ({code})"
+    return d.name
 
 
 def serialize_item(item_id: str, a: Assessment) -> dict:

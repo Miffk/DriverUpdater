@@ -2,7 +2,7 @@
 :root {
   --bg: #f4f6fb;
   --bg-2: #eef1f8;
-  --surface: rgba(255, 255, 255, 0.92);
+  --surface: #ffffff;
   --surface-solid: #ffffff;
   --surface-2: #f6f8fc;
   --border: rgba(15, 23, 42, 0.08);
@@ -38,7 +38,7 @@
   :root {
     --bg: #0b0f17;
     --bg-2: #111725;
-    --surface: rgba(21, 27, 41, 0.94);
+    --surface: #151b29;
     --surface-solid: #151b29;
     --surface-2: rgba(255, 255, 255, 0.035);
     --border: rgba(255, 255, 255, 0.07);
@@ -69,7 +69,13 @@
 html, body { height: 100%; }
 body {
   margin: 0;
-  background: var(--bg);
+  /* Мягкие цветные пятна — часть фона страницы, а не отдельный слой на весь экран:
+     так прокрутка не смешивает два слоя на каждом кадре (дорого для слабых видеокарт). */
+  background:
+    radial-gradient(620px 420px at 8% -120px, var(--aurora-1), transparent 70%) no-repeat,
+    radial-gradient(560px 400px at 96% -80px, var(--aurora-2), transparent 70%) no-repeat,
+    radial-gradient(520px 320px at 45% 220px, var(--aurora-3), transparent 70%) no-repeat,
+    var(--bg);
   color: var(--text);
   font: 14px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   -webkit-font-smoothing: antialiased;
@@ -87,16 +93,7 @@ button { font: inherit; color: inherit; }
 ::-webkit-scrollbar-track { background: transparent; }
 
 /* Цветной фон «северное сияние» */
-.aurora {
-  position: fixed; inset: 0; pointer-events: none; z-index: 0;
-  /* Неподвижные мягкие пятна цвета. Раньше это были размытые (blur) и двигающиеся блоки —
-     на встроенной видеокарте они грузили её почти на 100% даже в простое. */
-  background:
-    radial-gradient(620px 420px at 8% -12%, var(--aurora-1), transparent 70%),
-    radial-gradient(560px 400px at 96% -8%, var(--aurora-2), transparent 70%),
-    radial-gradient(520px 320px at 45% 22%, var(--aurora-3), transparent 70%);
-}
-.aurora span { display: none; }
+.aurora { display: none; }
 
 .app { position: relative; z-index: 1; max-width: 1280px; margin: 0 auto; padding: 22px 28px 96px; }
 
@@ -226,9 +223,11 @@ input:disabled + .switch { opacity: .4; }
 .cards { display: flex; flex-direction: column; gap: 8px; }
 .dev {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); transition: border-color .2s, box-shadow .2s, transform .15s;
-  animation: rise .35s both;
+  /* Карточки за краем экрана браузер не рисует и не раскладывает — список из сотен устройств
+     остаётся лёгким. */
+  content-visibility: auto; contain-intrinsic-size: auto 70px;
 }
-.dev:hover { border-color: var(--border-strong); box-shadow: var(--shadow); }
+.dev:hover { border-color: var(--border-strong); }
 .dev.selected { border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
 .dev-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto auto 20px; align-items: center; gap: 14px; padding: 12px 16px; cursor: pointer; }
 .dev .tile { width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; background: var(--cbg); color: var(--c); }
@@ -248,9 +247,9 @@ input:disabled + .switch { opacity: .4; }
 .dev .ctl { display: flex; align-items: center; min-width: 38px; }
 .dev .ctl .switch-row { gap: 0; }
 
-.dev-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
-.dev.open .dev-more { grid-template-rows: 1fr; }
-.dev-more > div { overflow: hidden; }
+.dev-more { display: none; }
+/* Раскрытие без «выезжания»: анимация высоты пересчитывала раскладку всей страницы на каждом кадре */
+.dev.open .dev-more { display: block; animation: fade .18s ease-out both; }
 .why { margin: 0 16px 16px 74px; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border); }
 .why p { margin: 0 0 10px; color: var(--text-2); line-height: 1.55; user-select: text; }
 .why .label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: var(--c); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }

@@ -234,3 +234,63 @@ class UpdaterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class InstallFlowTests(unittest.TestCase):
+    """Случай с реального ПК: после установки драйвера чипсета пропал интернет,
+    и следующие драйверы не скачались («getaddrinfo failed»)."""
+
+    def _assessment(self, name, cls, uid):
+        from driverupdater import classify
+        from driverupdater.models import DriverOffer
+        dev = Device(instance_id="X\\" + uid, name=name, device_class=cls,
+                     hardware_ids=["PCI\\VEN_8086&DEV_" + uid], driver_version="1.0", driver_date="2020-01-01",
+                     driver_provider="Intel", inf_name="oem1.inf")
+        off = DriverOffer(source="catalog", title=name + " driver", version="2.0", date="2024-01-01",
+                          hardware_id=dev.hardware_ids[0], update_id=uid)
+        return classify.assess(dev, off)
+
+    def test_downloads_everything_first_and_network_last(self):
+        from driverupdater import installer
+        plan = [self._assessment("Wi-Fi", "Net", "0001"), self._assessment("Чипсет", "System", "0002"),
+                self._assessment("Звук", "MEDIA", "0003")]
+        calls = []
+
+        def prepare(a, ws, log, step):
+            calls.append(("скачать", a.device.name))
+            return Path(ws)
+
+        def install(a, files, step):
+            calls.append(("установить", a.device.name))
+            return installer.InstallResult(a.device.name, True, "ok")
+
+        with mock.patch.object(installer, "prepare_catalog", side_effect=prepare), \
+                mock.patch.object(installer, "install_catalog", side_effect=install):
+            rep = installer.install(plan, log=lambda m: None)
+        kinds = [k for k, _ in calls]
+        self.assertEqual(kinds, ["скачать"] * 3 + ["установить"] * 3)  # сначала всё скачано
+        self.assertEqual(calls[-1], ("установить", "Wi-Fi"))           # сеть — последней
+        self.assertTrue(all(r.ok for r in rep.results))
+
+    def test_waits_for_network_and_retries(self):
+        import urllib.error
+        from driverupdater import installer
+        attempts = []
+
+        def flaky():
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise urllib.error.URLError(OSError(11001, "getaddrinfo failed"))
+            return "ok"
+
+        with mock.patch.object(installer, "wait_for_network", return_value=True) as wait:
+            self.assertEqual(installer.with_network_retry(flaky, "https://catalog.s.download.windowsupdate.com/x"), "ok")
+        wait.assert_called_once()
+        self.assertEqual(len(attempts), 2)
+
+    def test_friendly_network_error(self):
+        import urllib.error
+        from driverupdater import installer
+        msg = installer.friendly_error(urllib.error.URLError(OSError(11001, "getaddrinfo failed")))
+        self.assertIn("нет подключения к интернету", msg)
+        self.assertNotIn("urlopen", msg)

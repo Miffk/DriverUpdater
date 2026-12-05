@@ -153,6 +153,8 @@ class WebAssetsTests(unittest.TestCase):
         self.assertNotIn("backdrop-filter", css)
         self.assertNotIn("blur(", css)
         self.assertIn(".paused", css)  # анимации на паузе, когда окно свёрнуто
+        self.assertIn("content-visibility: auto", css)  # карточки за краем экрана не рисуются
+        self.assertNotIn("grid-template-rows .3s", css)  # раскрытие без пересчёта раскладки страницы
 
     def test_webview2_absent_off_windows(self):
         self.assertIsInstance(webview2.runtime_version(), str)

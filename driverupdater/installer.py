@@ -138,6 +138,61 @@ def verify_signature(path: Path, signers: tuple[str, ...] = TRUSTED_SIGNERS) -> 
     return signer
 
 
+NETWORK_ERRNO = {11001, 11002, 11004, -2, -3, 10051, 10054, 10060, 10061, 10065}
+
+
+def is_network_error(e: BaseException) -> bool:
+    """Пропал интернет / не нашёлся сервер / оборвалось соединение."""
+    import socket
+    import urllib.error
+    if isinstance(e, urllib.error.URLError) and not isinstance(e, urllib.error.HTTPError):
+        return True
+    if isinstance(e, (socket.gaierror, socket.timeout, TimeoutError, ConnectionError)):
+        return True
+    return getattr(e, "errno", None) in NETWORK_ERRNO or "getaddrinfo" in str(e)
+
+
+def friendly_error(e: BaseException) -> str:
+    """Ошибка простыми словами — вместо «<urlopen error [Errno 11001] getaddrinfo failed>»."""
+    import urllib.error
+    if isinstance(e, urllib.error.HTTPError):
+        return f"сервер ответил ошибкой {e.code} — попробуйте позже"
+    if is_network_error(e):
+        return ("нет подключения к интернету — драйвер не удалось скачать. "
+                "Проверьте интернет и нажмите «Проверить снова»")
+    return str(e)[:300] or type(e).__name__
+
+
+def wait_for_network(host: str, step: Step = _no_step, timeout: float = 120) -> bool:
+    """Ждём, пока снова заработает интернет (например, после установки драйвера чипсета
+    или сетевой карты связь пропадает на 10–30 секунд)."""
+    import socket
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            socket.getaddrinfo(host, 443)
+            return True
+        except OSError:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            step("download", f"Нет интернета — жду подключения… ещё до {int(left)} с")
+            time.sleep(3)
+
+
+def with_network_retry(fn, url: str, step: Step = _no_step, attempts: int = 3):
+    """Выполнить сетевое действие; если связь пропала — дождаться её и повторить."""
+    host = urllib.parse.urlparse(url).hostname or "www.microsoft.com"
+    for i in range(attempts):
+        try:
+            return fn()
+        except Exception as e:  # noqa: BLE001
+            if not is_network_error(e) or i == attempts - 1:
+                raise
+            if not wait_for_network(host, step):
+                raise
+
+
 def download(url: str, dest_dir: Path, hosts: tuple[str, ...] | None = None,
              on_bytes: Callable[[int, int], None] | None = None) -> Path:
     allowed = host_allowed(url) if hosts is None else (urllib.parse.urlparse(url).hostname or "") in hosts
@@ -152,6 +207,8 @@ def download(url: str, dest_dir: Path, hosts: tuple[str, ...] | None = None,
     for candidate in dict.fromkeys([https, url]):
         try:
             req = urllib.request.Request(candidate, headers={"User-Agent": catalog.UA})
+            if on_bytes:
+                on_bytes(0, 0)
             with urllib.request.urlopen(req, timeout=300) as resp, open(dest, "wb") as fh:
                 total = int(resp.headers.get("Content-Length") or 0)
                 done, last = 0, 0.0
@@ -186,20 +243,20 @@ def pnputil_install(folder: Path) -> tuple[int, str]:
     return proc.returncode, _console(proc.stdout)
 
 
-def install_from_catalog(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> InstallResult:
+def prepare_catalog(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
+    """Скачать пакет из каталога Microsoft, проверить подпись и распаковать. Возвращает папку с .inf."""
     off = a.offer
     assert off is not None
-    name = a.device.name
     step("download", "Получаю ссылку из каталога Microsoft…", percent=0)
-    urls = catalog.download_urls(off.update_id)
+    urls = with_network_retry(lambda: catalog.download_urls(off.update_id), catalog.BASE, step)
     if not urls:
-        return InstallResult(name, False, "каталог не выдал ссылку на скачивание")
+        raise RuntimeError("каталог Microsoft не выдал ссылку на скачивание")
     pkg_dir = workspace / off.update_id
     pkg_dir.mkdir(parents=True, exist_ok=True)
     files = pkg_dir / "files"
     for url in urls:
         log(f"    скачивание: {url}")
-        f = download(url, pkg_dir, on_bytes=download_step(step))
+        f = with_network_retry(lambda u=url: download(u, pkg_dir, on_bytes=download_step(step)), url, step)
         step("verify", "Проверка цифровой подписи")
         try:
             signer = verify_signature(f)
@@ -220,14 +277,26 @@ def install_from_catalog(a: Assessment, workspace: Path, log: Log, step: Step = 
                 verify_signature(c)
             log(f"    подпись драйвера (WHQL) в порядке: {len(cats)} файл(ов) .cat")
     if not list(files.rglob("*.inf")):
-        return InstallResult(name, False, "в пакете нет .inf — это не драйвер, пропущено")
+        raise RuntimeError("в пакете нет .inf — это не драйвер, пропущено")
+    return files
+
+
+def install_catalog(a: Assessment, files: Path, step: Step = _no_step) -> InstallResult:
+    off = a.offer
+    assert off is not None
+    name = a.device.name
     step("install", "Установка драйвера")
-    code, out = pnputil_install(pkg_dir / "files")
+    code, out = pnputil_install(files)
     if code in (PNP_OK, PNP_REBOOT):
         return InstallResult(name, True, f"установлен {off.version or off.title}", code == PNP_REBOOT)
     if code == PNP_NOT_NEWER:
         return InstallResult(name, True, "Windows оставила текущий драйвер (он не хуже)")
     return InstallResult(name, False, f"pnputil вернул {code}: {out.strip()[-300:]}")
+
+
+def install_from_catalog(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> InstallResult:
+    """Скачать и сразу установить (для совместимости)."""
+    return install_catalog(a, prepare_catalog(a, workspace, log, step), step)
 
 
 def installed_version(instance_id: str) -> str:
@@ -238,20 +307,29 @@ def installed_version(instance_id: str) -> str:
     return (out or {}).get("v", "")
 
 
-def install_nvidia(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> InstallResult:
-    """Драйвер с официального сайта NVIDIA: скачать → проверить подпись NVIDIA →
-    тихая установка → сверить установленную версию → удалить установщик."""
+def prepare_nvidia(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
+    """Скачать драйвер с сайта NVIDIA и проверить подпись NVIDIA."""
     from .providers import nvidia
     off = a.offer
     assert off is not None and off.download_url
     pkg = workspace / ("nvidia_" + off.version)
     pkg.mkdir(parents=True, exist_ok=True)
     log(f"    скачивание с сайта NVIDIA: {off.download_url}")
-    exe = download(off.download_url, pkg, hosts=nvidia.DOWNLOAD_HOSTS,
-                   on_bytes=download_step(step, "Скачивание с сайта NVIDIA"))
+    exe = with_network_retry(
+        lambda: download(off.download_url, pkg, hosts=nvidia.DOWNLOAD_HOSTS,
+                         on_bytes=download_step(step, "Скачивание с сайта NVIDIA")),
+        off.download_url, step)
     step("verify", "Проверка цифровой подписи NVIDIA")
     signer = verify_signature(exe, (nvidia.SIGNER,))
     log(f"    подпись в порядке: {signer.split(',')[0]}")
+    return exe
+
+
+def install_nvidia_exe(a: Assessment, exe: Path, log: Log, step: Step = _no_step) -> InstallResult:
+    """Тихая установка → сверить установленную версию → удалить установщик."""
+    from .providers import nvidia
+    off = a.offer
+    assert off is not None
     log("    установка (несколько минут, экран может мигать)…")
     step("install", "Установка — обычно 2–5 минут, экран может мигать")
     proc = subprocess.run([str(exe), "-s", "-noreboot", "-noeula"], capture_output=True,
@@ -264,6 +342,16 @@ def install_nvidia(a: Assessment, workspace: Path, log: Log, step: Step = _no_st
     return InstallResult(a.device.name, False,
                          f"установщик NVIDIA завершился с кодом {proc.returncode}, "
                          f"сейчас стоит версия {now or 'неизвестно'}")
+
+
+def install_nvidia(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> InstallResult:
+    return install_nvidia_exe(a, prepare_nvidia(a, workspace, log, step), log, step)
+
+
+def breaks_network(a: Assessment) -> bool:
+    """Драйверы, после установки которых интернет на время пропадает, — ставим последними."""
+    from . import classify
+    return classify.effective_class(a.device, a.offer) in ("Net",)
 
 
 def restart_device(instance_id: str) -> tuple[bool, str]:
@@ -320,12 +408,35 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
     try:
         for a in plan:
             progress(offer_key(a), "waiting", "в очереди")
+        # Сетевые драйверы — последними: после их установки интернет пропадает на время.
+        plan = sorted(plan, key=breaks_network)  # sorted устойчив: остальной порядок сохраняется
         wu = [a for a in plan if a.offer and a.offer.source == "windows_update"]
-        cat = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia")]
+        local = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia")]
 
+        def step_for(key: str):
+            def step(stage: str, message: str, **kw) -> None:
+                progress(key, "running", message, stage=stage, **kw)
+            return step
+
+        # 1. Скачиваем всё заранее, пока ничего не установлено и интернет точно работает.
+        #    (Установка драйвера чипсета или сети может на 10–30 секунд оборвать связь.)
+        prepared: dict[str, Path] = {}
+        for a in local:
+            key = offer_key(a)
+            nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
+            log(f"\n[{'NVIDIA' if nv else 'Update Catalog'}] скачивание: {a.device.name}")
+            try:
+                prepared[key] = (prepare_nvidia if nv else prepare_catalog)(a, workspace, log, step_for(key))
+                progress(key, "waiting", "Скачано, ждёт установки", stage="ready")
+            except (RuntimeError, OSError, powershell.PowerShellError) as e:
+                done(a, InstallResult(a.device.name, False, friendly_error(e)))
+                log(f"  ✘ {e}")
+
+        # 2. Windows Update: сначала скачивает всё, потом ставит (сетевые — последними).
         if wu:
-            log(f"\n[Windows Update] установка {len(wu)} драйвер(ов)…")
+            log(f"\n[Windows Update] {len(wu)} драйвер(ов)…")
             by_id = {a.offer.update_id: a for a in wu}  # type: ignore[union-attr]
+
             def on_event(ev: dict) -> None:
                 a = by_id.get(ev.get("update_id", ""))
                 if not a:
@@ -333,6 +444,8 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
                 stage = ev.get("stage")
                 if stage == "download":
                     progress(offer_key(a), "running", "Скачивание через Windows Update", stage="download")
+                elif stage == "downloaded":
+                    progress(offer_key(a), "waiting", "Скачано, ждёт установки", stage="ready")
                 elif stage == "install":
                     progress(offer_key(a), "running", "Установка", stage="install", percent=None)
                 elif stage == "result":
@@ -349,22 +462,21 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
                                           "пакет больше не предлагается Windows Update — повторите поиск"))
             except powershell.PowerShellError as e:
                 for a in list(by_id.values()):
-                    done(a, InstallResult(a.device.name, False, str(e)[:300]))
+                    done(a, InstallResult(a.device.name, False, friendly_error(e)))
                 log(f"  ✘ Windows Update: {e}")
 
-        for a in cat:
-            nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
-            log(f"\n[{'NVIDIA' if nv else 'Update Catalog'}] {a.device.name}")
+        # 3. Устанавливаем скачанное — интернет для этого уже не нужен.
+        for a in local:
             key = offer_key(a)
-
-            def step(stage: str, message: str, _key: str = key, **kw) -> None:
-                progress(_key, "running", message, stage=stage, **kw)
-
+            if key not in prepared:
+                continue
+            nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
+            log(f"\n[{'NVIDIA' if nv else 'Update Catalog'}] установка: {a.device.name}")
             try:
-                res = (install_nvidia(a, workspace, log, step) if nv
-                       else install_from_catalog(a, workspace, log, step))
-            except (RuntimeError, OSError, powershell.PowerShellError) as e:
-                res = InstallResult(a.device.name, False, str(e)[:300])
+                res = (install_nvidia_exe(a, prepared[key], log, step_for(key)) if nv
+                       else install_catalog(a, prepared[key], step_for(key)))
+            except (RuntimeError, OSError, powershell.PowerShellError, subprocess.SubprocessError) as e:
+                res = InstallResult(a.device.name, False, friendly_error(e))
             done(a, res)
             log(f"  {'✔' if res.ok else '✘'} {res.message}")
     finally:
