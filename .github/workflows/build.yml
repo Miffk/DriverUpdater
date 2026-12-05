@@ -61,10 +61,12 @@ jobs:
       - name: Build exe
         run: python -m PyInstaller --noconfirm --clean packaging/DriverUpdater.spec
 
-      - name: "Smoke test: GUI window opens (WebView2)"
+      - name: "Smoke test: GUI window opens (WebView2) and window-size self-check runs"
         timeout-minutes: 3
         run: |
+          $env:DRIVERUPDATER_SELFTEST_OUT = "$PWD\selftest.json"
           $p = Start-Process dist\DriverUpdater.exe -ArgumentList '--selftest' -PassThru -Wait
+          if (Test-Path selftest.json) { Write-Host "Размеры окна: $(Get-Content selftest.json)" }
           if ($p.ExitCode -ne 0) { throw "GUI exited with $($p.ExitCode)" }
 
       - name: "Smoke test: real hardware scan on Windows"

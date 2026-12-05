@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -69,18 +70,46 @@ def main(argv: list[str] | None = None) -> int:
 
     result = {"ok": False}
 
+    def check_screen() -> dict:
+        """Самопроверка размеров на экранах с масштабом 125%/150% (см. dpi_fix.py)."""
+        if not powershell.is_windows():
+            return {}
+        try:
+            from . import dpi_fix
+            res = dpi_fix.install(window, bridge._log)
+            try:
+                page = json.loads(window.evaluate_js(
+                    "JSON.stringify({w: innerWidth, h: innerHeight, dpr: devicePixelRatio})") or "{}")
+            except Exception:  # noqa: BLE001
+                page = {}
+            bridge._log(dpi_fix.describe(res, page))
+            res["page"] = page
+            return res
+        except Exception as e:  # noqa: BLE001 — проверка не должна мешать работе
+            bridge._log(f"Проверка размеров окна не удалась: {e}")
+            return {"error": str(e)}
+
+    def on_start() -> None:
+        if window.events.loaded.wait(60):
+            check_screen()
+
     def selftest() -> None:
         if window.events.loaded.wait(60):
             result["ok"] = window.evaluate_js("document.title") == "DriverUpdater"
+            diag = check_screen()
+            out = os.environ.get("DRIVERUPDATER_SELFTEST_OUT")
+            if out:
+                Path(out).write_text(json.dumps(diag, ensure_ascii=False, default=str), encoding="utf-8")
+            if "error" in diag:
+                result["ok"] = False
         window.destroy()
 
     if args.selftest:
         webview.start(selftest, debug=False, private_mode=True)
         return 0 if result["ok"] else 1
 
-    webview.start(debug=args.debug, private_mode=True)
+    webview.start(on_start, debug=args.debug, private_mode=True)
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
