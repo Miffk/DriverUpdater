@@ -34,6 +34,13 @@ GENERIC_NAMES = {"сетевой контроллер", "network controller", "�
                  "базовое системное устройство", "base system device"}
 
 
+def _source_name(o) -> str:
+    if o.source == "oem":
+        from ..providers import oem
+        return oem.SITE_NAME.get(o.provider, "Сайт производителя")
+    return SOURCE_NAMES.get(o.source, o.source)
+
+
 def _has_pack() -> bool:
     from ..providers import offline
     return offline.available()
@@ -85,7 +92,7 @@ def serialize_item(item_id: str, a: Assessment) -> dict:
         "offer": {
             "key": installer.offer_key(a),
             "title": o.title, "version": o.version, "date": o.date,
-            "source": SOURCE_NAMES.get(o.source, o.source), "size": o.size_bytes,
+            "source": _source_name(o), "size": o.size_bytes,
             "reboot": o.reboot_required,
         } if o else None,
         "installable": engine.is_installable(a, allow_firmware=True),

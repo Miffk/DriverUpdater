@@ -63,6 +63,7 @@ $result = [ordered]@{
     cpu          = ([string]$cpu.Name).Trim()
     ram_gb       = if ($ramInstalled) { [math]::Round($ramInstalled / 1GB, 1) } else { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) }
     pc_type      = [int]$cs.PCSystemType   # 1 — настольный, 2 — ноутбук/планшет
+    sku          = [string]$cs.SystemSKUNumber   # Dell: код модели для каталога драйверов
     gpus         = $gpus
     os_name      = [string]$os.Caption
     os_version   = [string]$os.Version
@@ -91,7 +92,7 @@ def parse_snapshot(data: dict) -> tuple[SystemInfo, list[Device]]:
         ram_gb=float(s.get("ram_gb") or 0), gpus=_as_list(s.get("gpus")),
         os_name=s.get("os_name", ""), os_version=s.get("os_version", ""),
         os_build=int(s.get("os_build") or 0), arch=s.get("arch", "x64"),
-        pc_type=int(s.get("pc_type") or 0),
+        pc_type=int(s.get("pc_type") or 0), sku=s.get("sku", "") or "",
         board_maker=s.get("board_maker", ""), board_product=s.get("board_product", ""),
     )
     devices = []

@@ -62,6 +62,12 @@ def pick(offers: list) -> object | None:
 
 
 def main() -> int:
+    # Консоль сервера сборки — в cp1252: без этого русский текст в журнале роняет скрипт.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit-mb", type=int, default=450)
     ap.add_argument("--ids", default=str(ROOT / "packaging" / "netpack_ids.txt"))

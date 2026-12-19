@@ -104,6 +104,11 @@ jobs:
           python -c "from driverupdater.providers import vendor_tools as v; [print(k, '->', v.find_link(t)) for k, t in v.TOOLS.items()]"
           python -c "import urllib.request as u; from driverupdater.providers import vendor_tools as v; r = u.urlopen(v._request(v.TOOLS['intel'].page), timeout=60); print('intel final:', r.geturl(), r.headers.get('Content-Length'))"
 
+      - name: "Live check: laptop makers' driver catalogs (Lenovo, Dell, HP)"
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python packaging/check_oem.py
+
       - name: "Smoke test: Windows Update driver search"
         continue-on-error: true
         timeout-minutes: 15

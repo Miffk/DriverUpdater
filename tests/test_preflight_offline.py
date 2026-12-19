@@ -100,5 +100,17 @@ class OfflinePackTests(unittest.TestCase):
         self.assertEqual(offline.inf_hardware_ids(inf), {"PCI\\VEN_8086&DEV_2723", "USB\\VID_2357&PID_0138"})
 
 
+
+class PowerShellEnvTests(unittest.TestCase):
+    def test_psmodulepath_not_inherited(self):
+        # Запуск из PowerShell 7 ломал Get-AuthenticodeSignature в Windows PowerShell 5.1.
+        import os
+        from driverupdater import powershell
+        with mock.patch.dict(os.environ, {"PSModulePath": r"C:\Program Files\PowerShell\7\Modules", "X": "1"}):
+            env = powershell._env()
+        self.assertNotIn("PSModulePath", env)
+        self.assertEqual(env["X"], "1")
+
+
 if __name__ == "__main__":
     unittest.main()

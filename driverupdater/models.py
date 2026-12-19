@@ -54,6 +54,7 @@ class SystemInfo:
     arch: str = ""  # x64 / x86 / arm64
     board_maker: str = ""
     board_product: str = ""
+    sku: str = ""     # Win32_ComputerSystem.SystemSKUNumber (Dell — код модели)
     pc_type: int = 0  # 1 — настольный, 2 — ноутбук (Win32_ComputerSystem.PCSystemType)
 
     @property

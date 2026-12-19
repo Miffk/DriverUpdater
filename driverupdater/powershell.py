@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import os
 import html
 import json
 import re
@@ -31,6 +32,19 @@ def is_windows() -> bool:
     return sys.platform == "win32"
 
 
+def _env() -> dict:
+    """Окружение для powershell.exe без PSModulePath.
+
+    Если программу запустили из PowerShell 7, Windows PowerShell 5.1 наследует его пути
+    к модулям и не может загрузить свои стандартные команды (например,
+    Get-AuthenticodeSignature — «CouldNotAutoloadMatchingModule»). Без этой переменной
+    PowerShell сам подставит правильные пути.
+    """
+    env = dict(os.environ)
+    env.pop("PSModulePath", None)
+    return env
+
+
 def _exe() -> str:
     for name in ("powershell.exe", "powershell", "pwsh.exe", "pwsh"):
         path = shutil.which(name)
@@ -46,7 +60,7 @@ def run(script: str, timeout: int = 600) -> str:
     proc = subprocess.run(
         [_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
          "-EncodedCommand", encoded],
-        capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, **NO_WINDOW,
+        capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL, env=_env(), **NO_WINDOW,
     )
     out = proc.stdout.decode("utf-8", errors="replace")
     if proc.returncode != 0:
@@ -71,7 +85,7 @@ def run_stream(script: str, on_event: Callable[[dict], None], timeout: int = 360
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(
             [_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-            stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, **NO_WINDOW)
+            stdout=subprocess.PIPE, stderr=err, stdin=subprocess.DEVNULL, **NO_WINDOW, env=_env())
         rest = []
         assert proc.stdout is not None
         for raw in proc.stdout:

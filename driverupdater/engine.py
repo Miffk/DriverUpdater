@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import classify, hardware, powershell
-from .versions import is_newer
+from .versions import is_newer, parse_version
 from .models import Action, Assessment, Device, DriverOffer, Necessity, SystemInfo
 from . import names, vendors
 from .providers import catalog, nvidia, windows_update
@@ -60,8 +60,30 @@ def find_offers(system: SystemInfo, devices: list[Device], *, offers_file: str |
         _check_catalog(system, devices, by_device, deep, log)
     if not offers_file:
         _check_nvidia(system, devices, by_device, log)
+        _check_oem(system, devices, by_device, log)
         _check_offline(system, devices, by_device, log)
     return by_device, unmatched
+
+
+def _check_oem(system: SystemInfo, devices: list[Device], by_device: dict[str, DriverOffer],
+               log: Log) -> None:
+    """Ноутбуки Lenovo, Dell, HP: официальный каталог драйверов именно этой модели."""
+    from .providers import oem
+    vendor = oem.vendor_of(system)
+    if not vendor:
+        return
+    log(f"Проверяю каталог драйверов {vendor} для этой модели…")
+    for iid, off in oem.find_offers(system, devices, log).items():
+        cur = by_device.get(iid)
+        if cur is None:
+            by_device[iid] = off
+            log(f"  {vendor}: {off.title}")
+            continue
+        # У производителя ноутбука версия новее, чем у Microsoft/NVIDIA — берём её.
+        a, b = parse_version(off.version), parse_version(cur.version)
+        if a and b and a > b:
+            by_device[iid] = off
+            log(f"  {vendor} (новее, чем у {cur.source}): {off.title}")
 
 
 def _check_offline(system: SystemInfo, devices: list[Device], by_device: dict[str, DriverOffer],

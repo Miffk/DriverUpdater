@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import re
 import shutil
 import subprocess
 import tempfile
@@ -288,7 +289,46 @@ def prepare_catalog(a: Assessment, workspace: Path, log: Log, step: Step = _no_s
 
 
 SOURCE_LOG = {"catalog": "Update Catalog", "nvidia": "NVIDIA", "offline": "Встроенный драйвер",
-              "windows_update": "Windows Update"}
+              "windows_update": "Windows Update", "oem": "Производитель ноутбука"}
+
+
+def prepare_oem(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
+    """Драйвер из каталога Lenovo/Dell/HP: скачать с сайта производителя, сверить контрольную
+    сумму из каталога и подпись производителя."""
+    from .providers import oem
+    off = a.offer
+    assert off is not None
+    pkg = oem.package(off.update_id)
+    if not oem.host_ok(pkg.url, pkg.vendor):
+        raise RuntimeError(f"адрес не с сайта {pkg.vendor}: {pkg.url}")
+    folder = workspace / ("oem_" + re.sub(r"[^\w.-]", "_", off.update_id))
+    folder.mkdir(parents=True, exist_ok=True)
+    log(f"    скачивание с сайта {pkg.vendor}: {pkg.url}")
+    exe = with_network_retry(
+        lambda: download(pkg.url, folder, hosts=oem.VENDORS[pkg.vendor]["hosts"],
+                         on_bytes=download_step(step, f"Скачивание с сайта {pkg.vendor}")),
+        pkg.url, step)
+    step("verify", f"Проверка подписи {pkg.vendor}")
+    oem.verify_hashes(exe, pkg)
+    signer = verify_signature(exe, (oem.VENDORS[pkg.vendor]["signer"],))
+    log(f"    подпись в порядке: {signer.split(',')[0]}")
+    return exe
+
+
+def install_oem(a: Assessment, exe: Path, log: Log, step: Step = _no_step) -> InstallResult:
+    from .providers import oem
+    off = a.offer
+    assert off is not None
+    pkg = oem.package(off.update_id)
+    step("install", f"Установка драйвера {pkg.vendor}")
+    proc = subprocess.run([str(exe), *pkg.silent], capture_output=True, timeout=1800,
+                          cwd=str(exe.parent), **powershell.NO_WINDOW)
+    exe.unlink(missing_ok=True)
+    code = proc.returncode
+    if code in pkg.ok_codes:
+        return InstallResult(a.device.name, True, f"установлен драйвер {pkg.vendor} {off.version}",
+                             reboot=code in pkg.reboot_codes)
+    return InstallResult(a.device.name, False, f"установщик {pkg.vendor} завершился с кодом {code}")
 
 
 def prepare_offline(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
@@ -475,7 +515,7 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
         # Сетевые драйверы — последними: после их установки интернет пропадает на время.
         plan = sorted(plan, key=breaks_network)  # sorted устойчив: остальной порядок сохраняется
         wu = [a for a in plan if a.offer and a.offer.source == "windows_update"]
-        local = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia", "offline")]
+        local = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia", "offline", "oem")]
 
         def step_for(key: str):
             def step(stage: str, message: str, **kw) -> None:
@@ -491,7 +531,7 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
             nv = src == "nvidia"
             log(f"\n[{SOURCE_LOG[src]}] подготовка: {a.device.name}")
             try:
-                prep = {"nvidia": prepare_nvidia, "offline": prepare_offline}.get(src, prepare_catalog)
+                prep = {"nvidia": prepare_nvidia, "offline": prepare_offline, "oem": prepare_oem}.get(src, prepare_catalog)
                 prepared[key] = prep(a, workspace, log, step_for(key))
                 progress(key, "waiting", "Скачано, ждёт установки", stage="ready")
             except (RuntimeError, OSError, powershell.PowerShellError) as e:
@@ -557,8 +597,12 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
             nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
             log(f"\n[{SOURCE_LOG[a.offer.source]}] установка: {a.device.name}")  # type: ignore[union-attr]
             try:
-                res = (install_nvidia_exe(a, prepared[key], log, step_for(key)) if nv
-                       else install_catalog(a, prepared[key], step_for(key)))
+                if nv:
+                    res = install_nvidia_exe(a, prepared[key], log, step_for(key))
+                elif a.offer.source == "oem":  # type: ignore[union-attr]
+                    res = install_oem(a, prepared[key], log, step_for(key))
+                else:
+                    res = install_catalog(a, prepared[key], step_for(key))
             except (RuntimeError, OSError, powershell.PowerShellError, subprocess.SubprocessError) as e:
                 res = InstallResult(a.device.name, False, friendly_error(e))
             done(a, res)
