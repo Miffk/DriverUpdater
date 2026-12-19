@@ -97,7 +97,8 @@ def _check_catalog(system: SystemInfo, devices: list[Device], by_device: dict[st
             return group, None
 
     found = 0
-    with ThreadPoolExecutor(max_workers=4)  # больше — каталог Microsoft начинает сбрасывать соединения as pool:
+    # Больше 4 одновременных запросов — и каталог Microsoft начинает сбрасывать соединения.
+    with ThreadPoolExecutor(max_workers=4) as pool:
         for group, off in pool.map(work, groups.values()):
             if not off:
                 continue
