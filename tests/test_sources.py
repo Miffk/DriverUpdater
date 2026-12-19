@@ -283,7 +283,8 @@ class InstallFlowTests(unittest.TestCase):
                 raise urllib.error.URLError(OSError(11001, "getaddrinfo failed"))
             return "ok"
 
-        with mock.patch.object(installer, "wait_for_network", return_value=True) as wait:
+        with mock.patch.object(installer, "wait_for_network", return_value=True) as wait, \
+                mock.patch.object(installer, "RETRY_PAUSE", 0):
             self.assertEqual(installer.with_network_retry(flaky, "https://catalog.s.download.windowsupdate.com/x"), "ok")
         wait.assert_called_once()
         self.assertEqual(len(attempts), 2)
@@ -294,3 +295,43 @@ class InstallFlowTests(unittest.TestCase):
         msg = installer.friendly_error(urllib.error.URLError(OSError(11001, "getaddrinfo failed")))
         self.assertIn("нет подключения к интернету", msg)
         self.assertNotIn("urlopen", msg)
+
+
+class WindowsUpdateMissingTests(unittest.TestCase):
+    """Случай с реального ПК: «пакет больше не предлагается Windows Update»."""
+
+    def _wu(self, name, uid):
+        from driverupdater import classify
+        from driverupdater.models import DriverOffer
+        dev = Device(instance_id="X\\" + uid, name=name, device_class="Net", hardware_ids=["PCI\\VEN_10EC&DEV_" + uid],
+                     driver_version="1.0", driver_date="2020-01-01", driver_provider="Realtek", inf_name="oem2.inf")
+        off = DriverOffer(source="windows_update", title=name, version="2.0", date="2024-01-01",
+                          hardware_id=dev.hardware_ids[0], update_id="wu-" + uid)
+        return classify.assess(dev, off)
+
+    def test_already_installed_by_windows_and_catalog_fallback(self):
+        from driverupdater import installer
+        from driverupdater.models import DriverOffer, SystemInfo
+        a1, a2 = self._wu("Realtek PCIe GbE", "8168"), self._wu("Realtek 8822CE", "C822")
+
+        def fake_wu(ids, on_event):
+            on_event({"update_id": "wu-8168", "stage": "missing", "installed": True})
+            on_event({"update_id": "wu-C822", "stage": "missing", "installed": False})
+            return []
+
+        cat_offer = DriverOffer(source="catalog", title="Realtek 8822CE (каталог)", version="2.1",
+                                date="2024-02-01", update_id="cat-1")
+        with mock.patch.object(installer.windows_update, "install", side_effect=fake_wu), \
+                mock.patch.object(installer.catalog, "find_for_device", return_value=cat_offer), \
+                mock.patch.object(installer, "prepare_catalog", return_value=Path(".")) as prep, \
+                mock.patch.object(installer, "install_catalog",
+                                  side_effect=lambda a, f, s: installer.InstallResult(a.device.name, True, "ok")), \
+                mock.patch.object(installer.windows_update, "cleanup_cache", return_value={}):
+            rep = installer.install([a1, a2], log=lambda m: None, system=SystemInfo(os_build=26100, arch="x64"))
+        by_key = {r.key: r for r in rep.results}
+        r1 = by_key[installer.offer_key(a1)]
+        self.assertTrue(r1.ok and r1.reboot)
+        self.assertIn("Windows уже установила", r1.message)
+        r2 = by_key[installer.offer_key(a2)]
+        self.assertTrue(r2.ok)  # поставлен из каталога вместо Windows Update
+        self.assertEqual(prep.call_args[0][0].offer.update_id, "cat-1")

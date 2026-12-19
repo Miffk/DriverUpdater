@@ -81,7 +81,7 @@ class BridgeTests(unittest.TestCase):
         ids = [i for i, a in b._items.items() if a.offer and a.necessity.value == "required"]
         fake = installer.Report(results=[installer.InstallResult("x", True, "ok", key="k")], cleaned_bytes=10)
 
-        def fake_install(plan, log, progress):
+        def fake_install(plan, log, progress, **kw):
             for a in plan:
                 progress(installer.offer_key(a), "running", "Скачивание · 50%", stage="download", percent=50.0)
                 progress(installer.offer_key(a), "ok", "установлен")

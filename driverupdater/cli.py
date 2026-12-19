@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
                 log("Отменено. Используйте --skip-restore-point, если защита системы отключена намеренно.")
                 return 1
 
-    result = installer.install(plan, log=log)
+    result = installer.install(plan, log=log, system=system)
     ok = sum(r.ok for r in result.results)
     print(f"\nГотово: успешно {ok} из {len(result.results)}.")
     for r in result.results:

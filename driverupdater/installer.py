@@ -180,6 +180,9 @@ def wait_for_network(host: str, step: Step = _no_step, timeout: float = 120) -> 
             time.sleep(3)
 
 
+RETRY_PAUSE = 3.0  # секунд; растёт с каждой попыткой
+
+
 def with_network_retry(fn, url: str, step: Step = _no_step, attempts: int = 3):
     """Выполнить сетевое действие; если связь пропала — дождаться её и повторить."""
     host = urllib.parse.urlparse(url).hostname or "www.microsoft.com"
@@ -191,6 +194,9 @@ def with_network_retry(fn, url: str, step: Step = _no_step, attempts: int = 3):
                 raise
             if not wait_for_network(host, step):
                 raise
+            # Сервер сбросил соединение (10054) или ответил не сразу — повторяем не мгновенно.
+            step("download", f"Связь прервалась — повторяю (попытка {i + 2} из {attempts})…")
+            time.sleep(RETRY_PAUSE * (i + 1))
 
 
 def download(url: str, dest_dir: Path, hosts: tuple[str, ...] | None = None,
@@ -393,7 +399,35 @@ def remove_workspace(workspace: Path, report: Report) -> None:
         report.cleaned_paths.append(str(workspace))
 
 
-def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_progress) -> Report:
+def _catalog_fallback(a: Assessment, system, workspace: Path, log: Log, step: Step, done) -> None:
+    """Windows Update перестал предлагать драйвер между поиском и установкой.
+    Ищем тот же драйвер в каталоге Microsoft (там лежат все драйверы из Windows Update)."""
+    from dataclasses import replace
+    gone = ("Windows Update больше не предлагает этот драйвер — возможно, Windows уже поставила его сама. "
+            "Перезагрузите компьютер и нажмите «Проверить снова»")
+    if system is None:
+        done(a, InstallResult(a.device.name, False, gone))
+        return
+    step("download", "Windows Update больше не предлагает — ищу в каталоге Microsoft…")
+    try:
+        off = with_network_retry(lambda: catalog.find_for_device(a.device, system), catalog.BASE, step)
+    except Exception as e:  # noqa: BLE001
+        log(f"  каталог: {e}")
+        off = None
+    if not off:
+        done(a, InstallResult(a.device.name, False, gone))
+        return
+    log(f"  вместо Windows Update — каталог Microsoft: {off.title}")
+    alt = replace(a, offer=off)
+    try:
+        res = install_catalog(alt, prepare_catalog(alt, workspace, log, step), step)
+    except (RuntimeError, OSError, powershell.PowerShellError) as e:
+        res = InstallResult(a.device.name, False, friendly_error(e))
+    done(a, res)  # отчёт — под исходным драйвером, чтобы строка в окне обновилась
+
+
+def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_progress,
+            system=None) -> Report:
     """Устанавливает драйверы из плана. Временные файлы удаляются в любом случае,
     даже если установка прервалась с ошибкой."""
     report = Report()
@@ -436,6 +470,7 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
         if wu:
             log(f"\n[Windows Update] {len(wu)} драйвер(ов)…")
             by_id = {a.offer.update_id: a for a in wu}  # type: ignore[union-attr]
+            not_offered: list[Assessment] = []
 
             def on_event(ev: dict) -> None:
                 a = by_id.get(ev.get("update_id", ""))
@@ -448,6 +483,14 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
                     progress(offer_key(a), "waiting", "Скачано, ждёт установки", stage="ready")
                 elif stage == "install":
                     progress(offer_key(a), "running", "Установка", stage="install", percent=None)
+                elif stage == "missing":
+                    by_id.pop(ev["update_id"], None)
+                    if ev.get("installed"):
+                        done(a, InstallResult(a.device.name, True,
+                                              "Windows уже установила этот драйвер сама — нужна перезагрузка",
+                                              reboot=True))
+                    else:
+                        not_offered.append(a)
                 elif stage == "result":
                     by_id.pop(ev["update_id"], None)
                     ok = ev["result_code"] in (2, 3)
@@ -457,9 +500,10 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
 
             try:
                 windows_update.install(list(by_id), on_event)
-                for a in list(by_id.values()):  # Windows Update уже не предлагает этот пакет
-                    done(a, InstallResult(a.device.name, False,
-                                          "пакет больше не предлагается Windows Update — повторите поиск"))
+                not_offered.extend(by_id.values())  # старый скрипт без события «missing»
+                by_id.clear()
+                for a in not_offered:  # Windows Update больше не предлагает — пробуем каталог Microsoft
+                    _catalog_fallback(a, system, workspace, log, step_for(offer_key(a)), done)
             except powershell.PowerShellError as e:
                 for a in list(by_id.values()):
                     done(a, InstallResult(a.device.name, False, friendly_error(e)))

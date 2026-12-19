@@ -22,7 +22,8 @@ TIMEOUT = 60
 
 ROW_RE = re.compile(r'<tr[^>]+id="([0-9a-fA-F-]{36})_R\d+"[^>]*>(.*?)</tr>', re.S)
 CELL_RE = re.compile(r'<td[^>]+id="[0-9a-fA-F-]{36}_C(\d)_R\d+"[^>]*>(.*?)</td>', re.S)
-URL_RE = re.compile(r"\.url\s*=\s*'([^']+)'")
+# downloadInformation[0].files[0].url = 'https://…'  (бывает и в двойных кавычках)
+URL_RE = re.compile(r"""\.url\s*=\s*['"](https?://[^'"]+)['"]""")
 TAG_RE = re.compile(r"<[^>]+>")
 
 
@@ -111,7 +112,16 @@ def parse_download_dialog(page: str) -> list[str]:
     return [html.unescape(u) for u in URL_RE.findall(page)]
 
 
-def download_urls(update_id: str) -> list[str]:
+def download_urls(update_id: str, attempts: int = 3, pause: float = 3.0) -> list[str]:
+    """Ссылки на файлы пакета. Сайт каталога иногда (особенно при частых запросах подряд)
+    отвечает страницей без ссылок — тогда ждём и спрашиваем ещё раз."""
+    import time
     payload = json.dumps([{"size": 0, "languages": "", "uidInfo": update_id, "updateID": update_id}])
     body = urllib.parse.urlencode({"updateIDs": payload}).encode()
-    return parse_download_dialog(_http(f"{BASE}/DownloadDialog.aspx", data=body))
+    for i in range(attempts):
+        urls = parse_download_dialog(_http(f"{BASE}/DownloadDialog.aspx", data=body))
+        if urls:
+            return urls
+        if i < attempts - 1:
+            time.sleep(pause * (i + 1))
+    return []

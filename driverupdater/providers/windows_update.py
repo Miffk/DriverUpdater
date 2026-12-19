@@ -52,6 +52,22 @@ $byId = @{}
 foreach ($u in $res.Updates) { $byId[[string]$u.Identity.UpdateID] = $u }
 $todo = @($ids | Where-Object { $byId.ContainsKey($_) })
 
+# Драйверы, которых в предложениях больше нет: часто Windows уже поставила их сама в фоне
+# (и ждёт перезагрузки). Проверяем список уже установленных, чтобы сказать человеку правду.
+$missing = @($ids | Where-Object { -not $byId.ContainsKey($_) })
+if ($missing.Count -gt 0) {
+  $done = @{}
+  try {
+    $installed = $searcher.Search("IsInstalled=1 and Type='Driver'")
+    foreach ($u in $installed.Updates) { $done[[string]$u.Identity.UpdateID] = $true }
+  } catch {}
+  $reboot = $false
+  try { $reboot = [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired } catch {}
+  foreach ($id in $missing) {
+    Say ([ordered]@{ update_id = $id; stage = 'missing'; installed = [bool]$done[$id]; reboot_pending = $reboot })
+  }
+}
+
 foreach ($id in $todo) {
   $u = $byId[$id]
   if (-not $u.EulaAccepted) { $u.AcceptEula() }

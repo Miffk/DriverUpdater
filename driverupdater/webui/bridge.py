@@ -216,7 +216,7 @@ class Bridge:
                     return
             self._emit("phase", {"phase": "install", "text": "Устанавливаю драйверы…"})
             rep = installer.install(
-                plan, log=self._log,
+                plan, log=self._log, system=self._system,
                 progress=lambda key, state, msg, **kw: self._emit(
                     "progress", {"key": key, "state": state, "message": msg,
                                  **{k: v for k, v in kw.items() if v is not None}}))
