@@ -109,6 +109,11 @@ jobs:
         timeout-minutes: 10
         run: python packaging/check_oem.py
 
+      - name: "Probe: latest AMD and Intel driver versions from official pages"
+        continue-on-error: true
+        timeout-minutes: 5
+        run: python packaging/check_vendor_versions.py
+
       - name: "Smoke test: Windows Update driver search"
         continue-on-error: true
         timeout-minutes: 15
