@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import powershell
+from . import history, powershell
 from .models import Assessment
 from .providers import catalog, windows_update
 
@@ -287,6 +287,32 @@ def prepare_catalog(a: Assessment, workspace: Path, log: Log, step: Step = _no_s
     return files
 
 
+SOURCE_LOG = {"catalog": "Update Catalog", "nvidia": "NVIDIA", "offline": "Встроенный драйвер",
+              "windows_update": "Windows Update"}
+
+
+def prepare_offline(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
+    """Встроенный в программу драйвер сети: интернет не нужен. Сверяем контрольную сумму и распаковываем."""
+    from .providers import offline
+    off = a.offer
+    assert off is not None
+    step("verify", "Проверяю встроенный драйвер")
+    src, sha = offline.package_file(off.update_id)
+    offline.verify(src, sha)
+    pkg_dir = workspace / ("offline_" + off.update_id)
+    files = pkg_dir / "files"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    if src.suffix.lower() == ".cab":
+        step("extract", "Распаковка")
+        expand_cab(src, files)
+    else:
+        shutil.copytree(src, files, dirs_exist_ok=True)
+    if not list(files.rglob("*.inf")):
+        raise RuntimeError("во встроенном пакете нет .inf")
+    log(f"    встроенный драйвер готов: {off.title}")
+    return files
+
+
 def install_catalog(a: Assessment, files: Path, step: Step = _no_step) -> InstallResult:
     off = a.offer
     assert off is not None
@@ -432,9 +458,13 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
     даже если установка прервалась с ошибкой."""
     report = Report()
 
+    succeeded: list[tuple] = []  # (устройство, источник) — для истории и отката
+
     def done(a: Assessment | None, res: InstallResult) -> None:
         res.key = offer_key(a) if a else res.key
         report.results.append(res)
+        if a is not None and res.ok and a.offer is not None:
+            succeeded.append((a.device, a.offer.source))
         progress(res.key, "ok" if res.ok else "error", res.message)
 
     started = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
@@ -445,7 +475,7 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
         # Сетевые драйверы — последними: после их установки интернет пропадает на время.
         plan = sorted(plan, key=breaks_network)  # sorted устойчив: остальной порядок сохраняется
         wu = [a for a in plan if a.offer and a.offer.source == "windows_update"]
-        local = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia")]
+        local = [a for a in plan if a.offer and a.offer.source in ("catalog", "nvidia", "offline")]
 
         def step_for(key: str):
             def step(stage: str, message: str, **kw) -> None:
@@ -457,14 +487,24 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
         prepared: dict[str, Path] = {}
         for a in local:
             key = offer_key(a)
-            nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
-            log(f"\n[{'NVIDIA' if nv else 'Update Catalog'}] скачивание: {a.device.name}")
+            src = a.offer.source  # type: ignore[union-attr]
+            nv = src == "nvidia"
+            log(f"\n[{SOURCE_LOG[src]}] подготовка: {a.device.name}")
             try:
-                prepared[key] = (prepare_nvidia if nv else prepare_catalog)(a, workspace, log, step_for(key))
+                prep = {"nvidia": prepare_nvidia, "offline": prepare_offline}.get(src, prepare_catalog)
+                prepared[key] = prep(a, workspace, log, step_for(key))
                 progress(key, "waiting", "Скачано, ждёт установки", stage="ready")
             except (RuntimeError, OSError, powershell.PowerShellError) as e:
                 done(a, InstallResult(a.device.name, False, friendly_error(e)))
                 log(f"  ✘ {e}")
+
+        # Перед установкой: запомнить текущие драйверы и сохранить их копии (для отката).
+        before: dict = {}
+        if powershell.is_windows():
+            log("\nСохраняю копии текущих драйверов (чтобы можно было вернуть прежние)…")
+            for a in plan:
+                progress(offer_key(a), "waiting", "Сохраняю копию текущего драйвера", stage="ready")
+            before = history.before_install([a.device for a in plan])
 
         # 2. Windows Update: сначала скачивает всё, потом ставит (сетевые — последними).
         if wu:
@@ -515,7 +555,7 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
             if key not in prepared:
                 continue
             nv = a.offer.source == "nvidia"  # type: ignore[union-attr]
-            log(f"\n[{'NVIDIA' if nv else 'Update Catalog'}] установка: {a.device.name}")
+            log(f"\n[{SOURCE_LOG[a.offer.source]}] установка: {a.device.name}")  # type: ignore[union-attr]
             try:
                 res = (install_nvidia_exe(a, prepared[key], log, step_for(key)) if nv
                        else install_catalog(a, prepared[key], step_for(key)))
@@ -523,6 +563,12 @@ def install(plan: list[Assessment], log: Log = print, progress: Progress = _no_p
                 res = InstallResult(a.device.name, False, friendly_error(e))
             done(a, res)
             log(f"  {'✔' if res.ok else '✘'} {res.message}")
+        if powershell.is_windows() and succeeded:
+            try:
+                for e in history.after_install(succeeded, before):
+                    log(f"  в историю: {e.device_name}: {e.old.version or 'нет'} → {e.new.version}")
+            except Exception as e:  # noqa: BLE001
+                log(f"  не удалось записать историю установок: {e}")
     finally:
         log("\nУдаление установочных файлов…")
         progress("", "cleanup", "Удаление установочных файлов", stage="cleanup")

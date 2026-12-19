@@ -4,3 +4,4 @@ build/
 dist/
 .venv/
 driverupdater/data/
+driverupdater/netpack/

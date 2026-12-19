@@ -16,13 +16,14 @@ import webbrowser
 from dataclasses import asdict
 from typing import Callable
 
-from .. import __version__, classify, engine, installer, names, powershell, updater, vendors
+from .. import __version__, classify, diag, engine, history, installer, names, powershell, preflight, settings, updater, vendors
 from ..models import Action, Assessment, Device, Necessity, SystemInfo
 from ..providers import vendor_tools
 
 Emit = Callable[[str, dict], None]
 
-SOURCE_NAMES = {"windows_update": "Windows Update", "catalog": "Каталог Microsoft", "nvidia": "Сайт NVIDIA"}
+SOURCE_NAMES = {"windows_update": "Windows Update", "catalog": "Каталог Microsoft", "nvidia": "Сайт NVIDIA",
+                "offline": "Встроен в программу"}
 
 # Названия, по которым непонятно, что это за устройство, — заменяем на модель из базы.
 GENERIC_NAMES = {"сетевой контроллер", "network controller", "неизвестное устройство", "unknown device",
@@ -31,6 +32,11 @@ GENERIC_NAMES = {"сетевой контроллер", "network controller", "�
                  "мультимедиа контроллер", "multimedia controller", "контроллер sm bus", "sm bus controller",
                  "pci-контроллер simple communications", "pci simple communications controller",
                  "базовое системное устройство", "base system device"}
+
+
+def _has_pack() -> bool:
+    from ..providers import offline
+    return offline.available()
 
 
 def display_name(d: Device) -> str:
@@ -58,6 +64,7 @@ def serialize_item(item_id: str, a: Assessment) -> dict:
     return {
         "id": item_id,
         "name": display_name(d),
+        "instanceId": d.instance_id,
         "winName": d.name,
         "model": vendors.model_name(d),
         "cls": cls,
@@ -125,6 +132,7 @@ class Bridge:
                 pass
 
     def _log(self, msg: str) -> None:
+        diag.log(msg)  # журнал на диске — переживает закрытие окна
         for line in msg.strip("\n").splitlines():
             self._emit("log", {"text": line})
 
@@ -157,6 +165,20 @@ class Bridge:
 
     # ---------- вызывается из JavaScript ----------
 
+    def get_settings(self) -> dict:
+        return settings.load()
+
+    def set_settings(self, changes: dict) -> dict:
+        data = settings.save(changes or {})
+        self._log("Настройки сохранены: " + ", ".join(f"{k}={v}" for k, v in (changes or {}).items()))
+        return data
+
+    def open_logs_folder(self) -> bool:
+        if powershell.is_windows():
+            subprocess.Popen(["explorer", str(diag.logs_dir())])
+            return True
+        return False
+
     def get_info(self) -> dict:
         return {
             "version": __version__,
@@ -164,6 +186,8 @@ class Bridge:
             "isWindows": powershell.is_windows(),
             "demo": bool(self._from_file),
             "busy": self._busy,
+            "edition": "offline" if _has_pack() else "standard",
+            "settings": settings.load(),
         }
 
     def start(self, deep: bool = False) -> bool:
@@ -177,11 +201,19 @@ class Bridge:
                                   "count": len(res.devices)})
             self._log(f"Найдено устройств: {len(res.devices)}")
 
+            online = True if (self._from_file or self._offers_file) else preflight.internet_ok()
+            self._online = online
+            from ..providers import offline
+            notices = preflight.startup_checks(online, offline.available())
+            self._emit("notices", {"items": [n.to_dict() for n in notices]})
+            if not online:
+                self._log("Нет подключения к интернету.")
+
             self._emit("phase", {"phase": "search",
                                  "text": "Ищу драйверы в Windows Update и каталоге Microsoft…"})
             offers, unmatched = engine.find_offers(
                 res.system, res.devices, offers_file=self._offers_file,
-                use_catalog=True, deep=deep, log=self._log)
+                use_catalog=True, deep=deep, log=self._log, online=online)
             items = classify.assess_all(res.devices, offers) + engine.unmatched_assessments(unmatched)
             self._set_items(items)
             self._emit("items", {"items": self._items_payload()})
@@ -209,10 +241,11 @@ class Bridge:
                     installer.create_restore_point()
                 except powershell.PowerShellError as e:
                     self._log(str(e))
-                    self._emit("install_aborted", {
-                        "message": "Не удалось создать точку восстановления — возможно, защита "
-                                   "системы отключена. Выключите параметр «Точка восстановления», "
-                                   "если хотите продолжить без неё."})
+                    # Спросим человека: продолжить без точки (копии драйверов всё равно сохранятся).
+                    self._emit("restore_failed", {"ids": list(ids), "message":
+                               "Windows не дала создать точку восстановления — обычно потому, что "
+                               "«Защита системы» выключена. Копии текущих драйверов программа всё равно "
+                               "сохранит, и любой из них можно будет вернуть в «Истории установок»."})
                     return
             self._emit("phase", {"phase": "install", "text": "Устанавливаю драйверы…"})
             rep = installer.install(
@@ -227,6 +260,8 @@ class Bridge:
                 "total": len(rep.results),
                 "cleanedBytes": rep.cleaned_bytes,
                 "reboot": rep.reboot_required,
+                # Поставлен встроенный драйвер сети — подскажем поискать остальные через интернет.
+                "offlineInstalled": any(r.ok and r.key.startswith("offline:") for r in rep.results),
             })
 
         return {"ok": self._task("install", job), "count": len(plan)}
@@ -270,7 +305,8 @@ class Bridge:
         except Exception:  # noqa: BLE001
             return {"available": False}
         self._update_info = info
-        return {k: info[k] for k in ("available", "version", "notes", "page", "canAutoUpdate", "current")}
+        return {k: info.get(k) for k in ("available", "version", "notes", "page", "canAutoUpdate", "current",
+                                         "prerelease")}
 
     def apply_update(self) -> dict:
         """Обновление программы. Идёт отдельно от поиска драйверов: ждать конца поиска не нужно.
@@ -307,6 +343,64 @@ class Bridge:
 
         self._spawn(job)
         return {"ok": True}
+
+    def preflight(self, ids: list[str]) -> list[dict]:
+        """Проверки перед установкой выбранных драйверов: место, питание, перезагрузка."""
+        chosen = [self._items[i] for i in ids if i in self._items]
+        total = sum(a.offer.size_bytes for a in chosen if a.offer)
+        has_fw = any(not a.auto_install for a in chosen)
+        if not powershell.is_windows() and not self._from_file:
+            return []
+        return [n.to_dict() for n in preflight.install_checks(total, has_fw)]
+
+    def get_history(self) -> list[dict]:
+        """История установок для окна: что было, что стало, можно ли вернуть прежний."""
+        out = []
+        for e in reversed(history.load()):
+            ok, why = history.can_roll_back(e)
+            out.append({"id": e.id, "date": e.date, "name": e.device_name, "source": e.source,
+                        "instanceId": e.instance_id, "old": e.old.version, "new": e.new.version,
+                        "oldProvider": names.brand(e.old.provider) or e.old.provider,
+                        "rolledBack": e.rolled_back, "canRollBack": ok, "why": why})
+        return out
+
+    def rollback(self, entry_id: str) -> dict:
+        if not powershell.is_windows():
+            return {"ok": False, "error": "Это работает только в Windows."}
+        if not installer.is_admin():
+            return {"ok": False, "error": "admin"}
+
+        def job():
+            self._emit("phase", {"phase": "rollback", "text": "Возвращаю прежний драйвер…"})
+            ok, msg = history.roll_back(entry_id, self._log)
+            self._log(msg)
+            self._emit("rollback_done", {"id": entry_id, "ok": ok, "message": msg})
+
+        return {"ok": self._task("rollback", job)}
+
+    def save_report(self) -> dict:
+        """Отчёт для разработчика: версия, Windows, оборудование, журнал. Без личных данных."""
+        try:
+            system = engine.describe_system(self._system) if self._system else None
+            devices = []
+            for a in self._items.values():
+                d, o = a.device, a.offer
+                devices.append({"name": d.name, "cls": d.device_class, "necessity": a.necessity.value,
+                                "action": a.action.value, "problem": d.problem_code, "version": d.driver_version,
+                                "hwid": d.hardware_ids[0] if d.hardware_ids else "",
+                                "offer": f"{o.source}:{o.version or o.title}" if o else ""})
+            path = diag.save_report(diag.build_report(system, devices))
+            if powershell.is_windows():
+                subprocess.Popen(["explorer", "/select,", str(path)])
+            self._log(f"Отчёт сохранён: {diag.sanitize(str(path))}")
+            return {"ok": True, "path": diag.sanitize(str(path))}
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def log_js_error(self, message: str) -> bool:
+        """Ошибки JavaScript интерфейса — в журнал, чтобы их было видно в отчёте."""
+        diag.log(f"Ошибка интерфейса: {message}", 40)
+        return True
 
     def open_url(self, url: str) -> bool:
         if not url.startswith("https://"):

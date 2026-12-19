@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, engine, installer, powershell, report, updater
+from . import __version__, diag, engine, history, installer, powershell, preflight, report, updater
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -34,6 +34,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="искать в каталоге обновления для всех важных устройств (дольше)")
 
     sub.add_parser("self-update", help="обновить саму программу до последней версии с GitHub")
+    sub.add_parser("history", help="история установок (что было и что стало)")
+    rb = sub.add_parser("rollback", help="вернуть прежний драйвер по номеру из истории")
+    rb.add_argument("entry_id", help="номер записи из команды history")
     common(sub.add_parser("scan", help="только определить железо и драйверы (без интернета)"))
     chk = sub.add_parser("check", help="найти, какие драйверы нужно установить или обновить")
     common(chk)
@@ -51,6 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def log(msg: str) -> None:
+    diag.log(msg)
     if sys.stderr:
         print(msg, file=sys.stderr, flush=True)
 
@@ -77,6 +81,19 @@ def self_update() -> int:
     return 0
 
 
+def show_history() -> int:
+    entries = history.load()
+    if not entries:
+        print("История пуста: программа ещё ничего не устанавливала.")
+        return 0
+    for e in reversed(entries):
+        ok, why = history.can_roll_back(e)
+        mark = "возвращён" if e.rolled_back else ("можно вернуть" if ok else f"вернуть нельзя: {why}")
+        print(f"{e.id}  {e.date}  {e.device_name}: {e.old.version or 'нет'} → {e.new.version}  [{mark}]")
+    print("\nВернуть прежний драйвер: driverupdater rollback <номер>")
+    return 0
+
+
 def confirm(question: str) -> bool:
     try:
         return input(f"{question} [y/N]: ").strip().lower() in ("y", "yes", "д", "да")
@@ -92,16 +109,30 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
     args = build_parser().parse_args(argv)
+    diag.setup()
     updater.cleanup_old()
     if args.command == "self-update":
         return self_update()
+    if args.command == "history":
+        return show_history()
+    if args.command == "rollback":
+        if not installer.is_admin():
+            log("Для возврата драйвера запустите программу от имени администратора.")
+            return 3
+        ok, msg = history.roll_back(args.entry_id, log)
+        print(msg)
+        return 0 if ok else 1
 
     try:
         if args.command == "scan":
             res = engine.scan(args.from_file, args.save)
         else:
+            demo = bool(args.from_file or args.offers_file)
+            online = True if demo else preflight.internet_ok()
+            if not online:
+                log("Нет подключения к интернету — будут показаны только встроенные драйверы сети (если есть).")
             res = engine.check(args.from_file, args.save, offers_file=args.offers_file,
-                               use_catalog=not args.no_catalog, deep=args.deep, log=log)
+                               use_catalog=not args.no_catalog, deep=args.deep, log=log, online=online)
     except (powershell.PowerShellError, OSError, ValueError) as e:
         log(f"Ошибка сканирования: {e}")
         return 2

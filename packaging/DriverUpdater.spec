@@ -1,5 +1,6 @@
 # Сборка: pyinstaller packaging/DriverUpdater.spec
-# Результат: dist/DriverUpdater.exe (окно) и dist/DriverUpdater-cli.exe (консоль).
+# Результат: dist/DriverUpdater.exe (окно), dist/DriverUpdater-cli.exe (консоль)
+# и, если собран набор драйверов сети (packaging/build_netpack.py), dist/DriverUpdater-Offline.exe.
 import os
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
@@ -18,6 +19,17 @@ gui = Analysis([os.path.join(SPECPATH, "gui_entry.py")], pathex=[ROOT],
 gui_exe = EXE(PYZ(gui.pure), gui.scripts, gui.binaries, gui.datas,
               name="DriverUpdater", icon=ICON, version=VERSION,
               console=False, uac_admin=True, upx=False)
+
+# Версия со встроенными драйверами сети — для только что установленной Windows без интернета.
+NETPACK = os.path.join(ROOT, "driverupdater", "netpack")
+if os.path.isfile(os.path.join(NETPACK, "manifest.json")):
+    off = Analysis([os.path.join(SPECPATH, "gui_entry.py")], pathex=[ROOT],
+                   datas=[(WEB, "driverupdater/webui/web"), (ICON, "assets"),
+                          (NETPACK, "driverupdater/netpack")] + DATAS,
+                   hiddenimports=["clr"], excludes=EXCLUDES)
+    off_exe = EXE(PYZ(off.pure), off.scripts, off.binaries, off.datas,
+                  name="DriverUpdater-Offline", icon=ICON, version=VERSION,
+                  console=False, uac_admin=True, upx=False)
 
 cli = Analysis([os.path.join(SPECPATH, "cli_entry.py")], pathex=[ROOT], datas=DATAS,
                excludes=EXCLUDES + ["webview"])

@@ -9,7 +9,13 @@
 
   window.pywebview = {
     api: {
-      get_info: async () => ({ version: '0.2.0', isAdmin: true, isWindows: true, demo: true, busy: false }),
+      get_info: async () => ({ version: '0.4.0', isAdmin: true, isWindows: true, demo: true, busy: false,
+        edition: window.__MOCK_EDITION__ || 'standard',
+        settings: { beta: false, restore_point: true, first_run_done: !window.__MOCK_FIRST_RUN__ } }),
+      get_settings: async () => ({ beta: false, restore_point: true, first_run_done: true }),
+      set_settings: async (c) => Object.assign({ beta: false, restore_point: true, first_run_done: true }, c),
+      open_logs_folder: async () => true,
+      preflight: async () => (window.__MOCK_PREFLIGHT__ || []),
       start: async () => {
         (async () => {
           for (const ev of F.events) {
@@ -52,6 +58,16 @@
         message: 'Перезапуск не помог. Попробуйте вставить устройство в другой USB-разъём или перезагрузить компьютер.' });
         emit('idle', { task: 'repair' }); }, 600 * SPEED); return { ok: true }; },
       run_tool: async () => ({ ok: true }),
+      get_history: async () => ([
+        { id: 'h1', date: '2026-12-19 10:15', name: 'Видеокарта NVIDIA', source: 'nvidia', instanceId: 'X',
+          old: '32.0.15.7680', new: '32.0.15.8180', rolledBack: false, canRollBack: true, why: '' },
+        { id: 'h2', date: '2026-12-18 21:03', name: 'AMD SMBus', source: 'catalog', instanceId: 'Y',
+          old: '5.12.0.38', new: '5.12.0.44', rolledBack: true, canRollBack: false, why: 'уже возвращён' },
+      ]),
+      rollback: async (id) => { setTimeout(() => { emit('rollback_done', { id, ok: true, message: 'Вернул прежний драйвер 32.0.15.7680.' });
+        emit('idle', { task: 'rollback' }); }, 300 * SPEED); return { ok: true }; },
+      save_report: async () => ({ ok: true, path: 'C:\\Users\\<пользователь>\\Desktop\\DriverUpdater-отчёт-20261219-1015.txt' }),
+      log_js_error: async () => true,
     },
   };
   window.dispatchEvent(new Event('pywebviewready'));

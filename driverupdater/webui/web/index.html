@@ -55,6 +55,9 @@
       </div>
     </header>
 
+    <!-- Предупреждения: нет интернета, отключён Windows Update и т.п. -->
+    <section class="notices" id="notices" hidden></section>
+
     <!-- Компьютер -->
     <section class="system" id="system" aria-label="Ваш компьютер"></section>
 
@@ -71,6 +74,8 @@
         <label class="switch-row" title="Перед установкой Windows запомнит текущее состояние, чтобы при проблемах можно было всё вернуть">
           <input type="checkbox" id="optRestore" checked><span class="switch"></span><span>Точка восстановления</span>
         </label>
+        <button class="btn btn-icon" id="btnSettings" title="Настройки"><i data-icon="gear"></i></button>
+        <button class="btn btn-icon" id="btnHistory" title="История установок и возврат прежних драйверов"><i data-icon="history"></i></button>
         <button class="btn btn-icon" id="btnLog" title="Журнал"><i data-icon="log"></i></button>
       </div>
     </section>
@@ -80,7 +85,12 @@
 
     <footer class="foot">
       <span><i data-icon="shield"></i> Драйверы скачиваются только с официальных сайтов (Microsoft, NVIDIA, AMD, Intel) и проверяются по цифровой подписи. После установки скачанные файлы удаляются.</span>
-      <span id="version"></span>
+      <span class="foot-links">
+        <a href="#" data-url="https://github.com/Miffk/DriverUpdater/blob/HEAD/PRIVACY.md">Какие данные отправляются</a> ·
+        <a href="#" data-url="https://github.com/Miffk/DriverUpdater/blob/HEAD/LICENSE">Лицензия</a> ·
+        <a href="#" data-url="https://github.com/Miffk/DriverUpdater/issues">Сообщить об ошибке</a> ·
+        <span id="version"></span>
+      </span>
     </footer>
   </div>
 
@@ -98,7 +108,10 @@
   <aside class="drawer" id="drawer" aria-hidden="true">
     <div class="drawer-head">
       <h3>Журнал</h3>
-      <button class="btn btn-icon" id="drawerClose" title="Закрыть"><i data-icon="x"></i></button>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-sm" id="btnReport" title="Сохранить отчёт на Рабочий стол, чтобы отправить разработчику"><i data-icon="download"></i><span>Сохранить отчёт</span></button>
+        <button class="btn btn-icon" id="drawerClose" title="Закрыть"><i data-icon="x"></i></button>
+      </div>
     </div>
     <pre id="log"></pre>
   </aside>

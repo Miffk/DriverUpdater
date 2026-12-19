@@ -14,7 +14,7 @@
   const S = {
     info: null, system: null, deviceCount: 0, items: [], byId: new Map(),
     searched: false, busy: true, selected: new Set(), open: new Set(),
-    filter: 'all', query: '', installing: false, install: null, collapsed: new Set(), update: null,
+    filter: 'all', query: '', installing: false, install: null, collapsed: new Set(), update: null, history: [], lastInstallIds: [],
   };
 
   // ───────── утилиты ─────────
@@ -308,6 +308,11 @@
     fact('Код устройства', it.hwid);
 
     const actions = h('div', { class: 'actions' });
+    const hist = (S.history || []).find((e) => e.instanceId === it.instanceId && !e.rolledBack);
+    if (hist && hist.canRollBack) {
+      actions.append(h('button', { class: 'btn btn-sm', onclick: () => askRollback(hist) }, icon('undo'),
+        'Вернуть прежний драйвер' + (hist.old ? ' (' + hist.old + ')' : '')));
+    }
     if (it.repairable) {
       actions.append(h('button', { class: 'btn btn-sm' + (it.action === 'repair' ? ' btn-primary' : ''), onclick: () => doRepair(it) },
         icon('refresh'), 'Перезапустить устройство'));
@@ -397,6 +402,17 @@
   }
   const closeModal = () => { $('modal').hidden = true; };
 
+  // Клавиатура: пока открыт диалог, Tab не уходит за его пределы.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || $('modal').hidden) return;
+    const f = [...$('modal').querySelectorAll('button, input, a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter((el) => !el.disabled && el.offsetParent !== null);
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
   function openUrl(url) { const a = api(); if (a) a.open_url(url); }
 
   // ───────── действия ─────────
@@ -410,27 +426,48 @@
     a.start(false).then((ok) => { if (!ok) toast('Подождите — предыдущая операция ещё идёт.', 'warn'); });
   }
 
-  function askInstall() {
+  function noticeList(items) {
+    return h('ul', { class: 'notice-list' }, items.map((n) => h('li', { class: 'n-' + n.level },
+      icon(n.level === 'info' ? 'info' : 'alert'), h('div', {}, n.text))));
+  }
+
+  function renderNotices(items) {
+    const box = $('notices');
+    box.replaceChildren(...(items || []).map((n) => h('div', { class: 'notice n-' + n.level },
+      icon(n.level === 'info' ? 'info' : 'alert'), h('span', {}, n.text))));
+    box.hidden = !(items && items.length);
+  }
+
+  async function askInstall() {
     const sel = selectedItems();
     const uniq = [...new Map(sel.map((it) => [it.offer.key, it])).values()];
     if (!uniq.length) return;
     const size = uniq.reduce((s, it) => s + (it.offer.size || 0), 0);
     const restore = $('optRestore').checked;
+    // Проверки перед установкой: место на диске, питание ноутбука, ожидающая перезагрузка.
+    let checks = [];
+    try { if (api().preflight) checks = (await api().preflight(sel.map((it) => it.id))) || []; } catch (e) { checks = []; }
+    const blocked = checks.some((c) => c.level === 'block');
     modal({
       tone: 'optional', iconName: 'download',
       title: 'Установить ' + uniq.length + ' ' + plural(uniq.length, 'драйвер', 'драйвера', 'драйверов') + '?',
       body: [
         h('ul', {}, uniq.map((it) => h('li', {}, icon(Icons.forClass(it.cls)),
           h('div', {}, it.name, h('small', {}, it.offer.title)), h('span', { class: 'sz' }, fmtSize(it.offer.size))))),
+        checks.length ? noticeList(checks) : null,
         h('p', {}, (size ? 'Будет скачано примерно ' + fmtSize(size) + '. ' : '') +
           (restore ? 'Перед установкой создадим точку восстановления Windows. ' : '') +
-          'После установки все скачанные файлы будут удалены.'),
-      ],
-      actions: [{ text: 'Отмена' }, { text: 'Установить', kind: 'primary', icon: 'download', run: () => doInstall(sel, restore) }],
+          'Копии текущих драйверов сохранятся — любой можно будет вернуть в «Истории установок». ' +
+          'Скачанные файлы после установки будут удалены.'),
+      ].filter(Boolean),
+      actions: blocked
+        ? [{ text: 'Понятно', kind: 'primary' }]
+        : [{ text: 'Отмена' }, { text: checks.length ? 'Всё равно установить' : 'Установить', kind: 'primary', icon: 'download', run: () => doInstall(sel, restore) }],
     });
   }
 
   function doInstall(sel, restore) {
+    S.lastInstallIds = sel.map((it) => it.id);
     api().install(sel.map((it) => it.id), restore).then((res) => {
       if (res && res.ok) return;
       const err = res && res.error;
@@ -486,7 +523,8 @@
     const u = await a.check_update();
     if (!u || !u.available) return;
     S.update = u;
-    $('updateText').textContent = 'Вышла новая версия программы — ' + u.version + ' (у вас ' + u.current + ')';
+    $('updateText').textContent = (u.prerelease ? 'Вышла тестовая версия программы — ' : 'Вышла новая версия программы — ') +
+      u.version + ' (у вас ' + u.current + ')';
     $('updateBar').hidden = false;
   }
 
@@ -678,15 +716,25 @@
       (d.cleanedBytes ? ' · удалено установочных файлов: ' + fmtSize(d.cleanedBytes) : ' · установочные файлы удалены');
     const foot = $('installFoot');
     const finish = () => { $('installer').hidden = true; S.selected.clear(); start(); };
+    // Были ошибки — даём сохранить отчёт для разработчика прямо отсюда.
+    const reportBtn = d.okCount < d.total
+      ? h('button', { class: 'btn', onclick: saveReport, title: 'Сохранить отчёт на Рабочий стол' }, icon('download'), 'Отчёт об ошибках')
+      : null;
     if (d.reboot) {
       foot.replaceChildren(
         h('span', { class: 'warn' }, icon('power'), 'Чтобы драйверы заработали, нужна перезагрузка'),
-        h('div', { style: 'display:flex;gap:8px' },
+        h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' },
+          reportBtn,
           h('button', { class: 'btn', onclick: finish }, 'Позже'),
           h('button', { class: 'btn btn-primary', onclick: () => { api().reboot(); toast('Компьютер перезагрузится через 10 секунд', 'warn'); } },
             icon('power'), 'Перезагрузить')));
     } else {
-      foot.replaceChildren(h('span', {}, ''), h('button', { class: 'btn btn-primary', onclick: finish }, icon('check'), 'Готово'));
+      foot.replaceChildren(h('span', {}, ''), h('div', { style: 'display:flex;gap:8px' }, reportBtn,
+        h('button', { class: 'btn btn-primary', onclick: finish }, icon('check'), 'Готово')));
+    }
+    if (d.offlineInstalled) {
+      foot.prepend(h('p', { class: 'offline-hint' }, icon('net'),
+        'Драйвер сети установлен. Когда появится интернет, нажмите «Готово» или «Позже» — программа сама поищет остальные драйверы.'));
     }
     S.install = null;
   }
@@ -701,6 +749,7 @@
       S.selected = new Set(d.items.filter((it) => it.selected).map((it) => it.id));
       S.open.clear();
       S.searched = true;
+      loadHistory(); // чтобы у обновлённых устройств была кнопка «Вернуть прежний драйвер»
     },
     log: (d) => log(d.text),
     error: (d) => {
@@ -729,6 +778,29 @@
       $('installer').hidden = true;
       S.install = null;
       modal({ tone: 'required', iconName: 'alert', title: 'Установка не начата', body: h('p', {}, d.message) });
+    },
+    notices: (d) => renderNotices(d.items),
+    rollback_done: (d) => {
+      modal({
+        tone: d.ok ? 'not_needed' : 'required', iconName: d.ok ? 'check' : 'alert',
+        title: d.ok ? 'Прежний драйвер возвращён' : 'Не получилось вернуть', body: h('p', {}, d.message),
+        actions: [{ text: 'Проверить снова', kind: 'primary', run: () => setTimeout(start, 50) }],
+      });
+    },
+    restore_failed: (d) => {
+      stopInstallAnimations();
+      $('installer').hidden = true;
+      S.install = null;
+      modal({
+        tone: 'recommended', iconName: 'shield', title: 'Точку восстановления создать не удалось',
+        body: [h('p', {}, d.message), h('p', {}, 'Продолжить установку без точки восстановления?')],
+        actions: [{ text: 'Отмена' }, {
+          text: 'Продолжить без неё', kind: 'primary',
+          run: () => api().install(d.ids || S.lastInstallIds, false).then((r) => {
+            if (!(r && r.ok)) toast((r && r.error) || 'Не удалось начать установку', 'error');
+          }),
+        }],
+      });
     },
     repair_done: (d) => {
       modal({
@@ -769,7 +841,129 @@
   };
 
   // ───────── запуск ─────────
+  function openSettings() {
+    const st = (S.info && S.info.settings) || {};
+    const sw = (id, checked, title, hint) => {
+      const input = h('input', { type: 'checkbox', id });
+      input.checked = !!checked;
+      return h('label', { class: 'switch-row' }, input, h('span', { class: 'switch' }), h('span', {}, title, h('small', {}, hint)));
+    };
+    const body = h('div', {},
+      h('div', { class: 'settings-list' },
+        sw('setRestore', st.restore_point !== false, 'Создавать точку восстановления перед установкой',
+          'Windows запомнит своё состояние, и при проблемах всё можно будет вернуть. Копии драйверов сохраняются в любом случае.'),
+        sw('setBeta', st.beta, 'Получать тестовые версии программы',
+          'Для тех, кто помогает проверять новые возможности. Тестовые версии могут работать хуже обычных.')),
+      h('div', { class: 'settings-actions' },
+        h('button', { class: 'btn btn-sm', onclick: () => { closeModal(); showHistory(); } }, icon('history'), 'История установок'),
+        h('button', { class: 'btn btn-sm', onclick: saveReport }, icon('download'), 'Сохранить отчёт'),
+        h('button', { class: 'btn btn-sm', onclick: () => api().open_logs_folder() }, icon('log'), 'Папка журналов')),
+      h('p', { style: 'color:var(--muted);font-size:12.5px' },
+        'DriverUpdater ' + ((S.info && S.info.version) || '') +
+        (S.info && S.info.edition === 'offline' ? ' · версия со встроенными драйверами сети' : '') + ' · лицензия MIT'));
+    modal({
+      tone: 'optional', iconName: 'gear', title: 'Настройки', body,
+      actions: [{ text: 'Закрыть' }, {
+        text: 'Сохранить', kind: 'primary', run: async () => {
+          const changes = { restore_point: $('setRestore').checked, beta: $('setBeta').checked };
+          const saved = await api().set_settings(changes);
+          S.info.settings = saved;
+          $('optRestore').checked = saved.restore_point !== false;
+          toast('Настройки сохранены', 'ok');
+          if (changes.beta !== !!st.beta) { $('updateBar').hidden = true; checkUpdate().catch(() => {}); }
+        },
+      }],
+    });
+  }
+
+  function showIntro() {
+    modal({
+      tone: 'optional', iconName: 'sparkle', title: 'Добро пожаловать в DriverUpdater',
+      body: [
+        h('ol', { class: 'intro-steps' },
+          h('li', {}, 'Программа сама определит устройства компьютера и найдёт для них драйверы — только на официальных сайтах (Microsoft, NVIDIA, AMD, Intel).'),
+          h('li', {}, 'Устройства разложены по группам: «Необходимо», «Рекомендуется», «Необязательно», «В порядке». Нажмите на устройство — программа объяснит, зачем ему драйвер.'),
+          h('li', {}, 'Нужное уже отмечено. Нажмите «Установить» — перед установкой программа сохранит копии текущих драйверов, и любой можно будет вернуть в «Истории установок».')),
+        h('p', { style: 'color:var(--muted)' }, 'Поиск займёт 1–3 минуты. Это окно больше не появится — настройки всегда под кнопкой ⚙.'),
+      ],
+      actions: [{ text: 'Понятно', kind: 'primary', run: () => api().set_settings({ first_run_done: true }) }],
+    });
+  }
+
+  async function loadHistory() {
+    const a = api();
+    if (!a || !a.get_history) return [];
+    try { S.history = await a.get_history(); } catch (e) { S.history = []; }
+    return S.history;
+  }
+
+  async function showHistory() {
+    const list = await loadHistory();
+    const body = list.length
+      ? h('ul', {}, list.map((e) => h('li', {},
+        icon(e.rolledBack ? 'undo' : 'check'),
+        h('div', {}, e.name,
+          h('small', {}, e.date + ' · ' + (e.old || 'не было') + ' → ' + (e.new || '?') +
+            (e.rolledBack ? ' · возвращён прежний' : !e.canRollBack && e.why ? ' · вернуть нельзя: ' + e.why : ''))),
+        e.canRollBack ? h('button', { class: 'btn btn-sm', style: 'margin-left:auto', onclick: () => askRollback(e) },
+          icon('undo'), 'Вернуть прежний') : null)))
+      : h('p', {}, 'Программа ещё ничего не устанавливала. Здесь появятся установленные драйверы — ' +
+          'и любой из них можно будет вернуть к прежней версии.');
+    modal({ tone: 'optional', iconName: 'history', title: 'История установок', body, actions: [{ text: 'Закрыть', kind: 'primary' }] });
+  }
+
+  function askRollback(e) {
+    modal({
+      tone: 'recommended', iconName: 'undo', title: 'Вернуть прежний драйвер?',
+      body: [h('p', {}, '«' + e.name + '»: ' + (e.new || 'новый') + ' будет удалён, вернётся ' + (e.old || 'прежний драйвер') + '.'),
+        h('p', {}, 'Если этот же драйвер стоит и на других устройствах (так бывает с драйверами чипсета), ' +
+          'они тоже вернутся к прежнему. Возможно, понадобится перезагрузка.')],
+      actions: [{ text: 'Отмена' }, {
+        text: 'Вернуть прежний', kind: 'primary', icon: 'undo',
+        run: () => api().rollback(e.id).then((r) => {
+          if (r && r.ok) { S.busy = true; updateSelection(); return; }
+          if (r && r.error === 'admin') needAdmin(); else toast((r && r.error) || 'Не получилось', 'error');
+        }),
+      }],
+    });
+  }
+
+  function saveReport() {
+    const a = api();
+    if (!a || !a.save_report) return;
+    a.save_report().then((r) => {
+      if (r && r.ok) {
+        modal({
+          tone: 'not_needed', iconName: 'check', title: 'Отчёт сохранён',
+          body: [h('p', {}, 'Файл лежит на Рабочем столе: ' + r.path.split(/[\\/]/).pop()),
+            h('p', {}, 'Отправьте его разработчику — например, приложите к сообщению на GitHub во вкладке Issues. ' +
+              'Имени пользователя, имени компьютера и личных файлов в отчёте нет.')],
+          actions: [{ text: 'Понятно', kind: 'primary' }],
+        });
+      } else toast('Не удалось сохранить отчёт: ' + ((r && r.error) || ''), 'error');
+    });
+  }
+
+  // Ошибки самого окна — в журнал программы, чтобы они попали в отчёт.
+  window.addEventListener('error', (e) => {
+    const a = api();
+    if (a && a.log_js_error) a.log_js_error(String(e.message || e.error) + ' @' + (e.lineno || '?'));
+  });
+  window.addEventListener('unhandledrejection', (e) => {
+    const a = api();
+    if (a && a.log_js_error) a.log_js_error('Promise: ' + String(e.reason));
+  });
+
   function bindUi() {
+    $('btnReport').addEventListener('click', saveReport);
+    $('btnHistory').addEventListener('click', showHistory);
+    $('btnSettings').addEventListener('click', openSettings);
+    $('optRestore').addEventListener('change', () => {
+      const a = api();
+      if (a && a.set_settings) a.set_settings({ restore_point: $('optRestore').checked });
+    });
+    document.querySelectorAll('.foot-links a[data-url]').forEach((el) =>
+      el.addEventListener('click', (e) => { e.preventDefault(); openUrl(el.dataset.url); }));
     Icons.hydrate();
     // Окно свёрнуто или закрыто другими окнами — ставим все анимации на паузу.
     const syncPaused = () => document.documentElement.classList.toggle('paused', document.hidden);
@@ -800,8 +994,12 @@
     $('version').textContent = 'версия ' + S.info.version;
     $('demoBadge').hidden = !S.info.demo;
     if (!S.info.isWindows && !S.info.demo) setStatus('Программа работает только в Windows', 'error');
+    const st = S.info.settings || {};
+    $('optRestore').checked = st.restore_point !== false;
+    if (S.info.edition === 'offline') $('version').textContent += ' · со встроенными драйверами сети';
     start();
     checkUpdate().catch(() => {});
+    if (!st.first_run_done) showIntro();
   }
 
   bindUi();

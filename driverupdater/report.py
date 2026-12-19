@@ -5,7 +5,8 @@ from __future__ import annotations
 from . import classify
 from .models import Action, Assessment, Necessity, SystemInfo
 
-SOURCE_NAMES = {"windows_update": "Windows Update", "catalog": "каталог Microsoft", "nvidia": "сайт NVIDIA"}
+SOURCE_NAMES = {"windows_update": "Windows Update", "catalog": "каталог Microsoft", "nvidia": "сайт NVIDIA",
+                "offline": "встроен в программу"}
 
 
 def fmt_size(n: int) -> str:

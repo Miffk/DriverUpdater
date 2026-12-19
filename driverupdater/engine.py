@@ -35,8 +35,14 @@ def scan(from_file: str | None = None, save_to: str | None = None) -> ScanResult
 
 
 def find_offers(system: SystemInfo, devices: list[Device], *, offers_file: str | None = None,
-                use_catalog: bool = True, deep: bool = False, log: Log = _noop
+                use_catalog: bool = True, deep: bool = False, log: Log = _noop, online: bool = True
                 ) -> tuple[dict[str, DriverOffer], list[DriverOffer]]:
+    if not online and not offers_file:
+        # Без интернета сетевые источники только зря ждали бы тайм-аутов.
+        log("Нет интернета — поиск в Windows Update, каталоге Microsoft и на сайтах производителей пропущен.")
+        by_device: dict[str, DriverOffer] = {}
+        _check_offline(system, devices, by_device, log)
+        return by_device, []
     if offers_file:
         raw = json.loads(Path(offers_file).read_text(encoding="utf-8-sig"))
         offers = windows_update.parse_search(raw)
@@ -54,7 +60,28 @@ def find_offers(system: SystemInfo, devices: list[Device], *, offers_file: str |
         _check_catalog(system, devices, by_device, deep, log)
     if not offers_file:
         _check_nvidia(system, devices, by_device, log)
+        _check_offline(system, devices, by_device, log)
     return by_device, unmatched
+
+
+def _check_offline(system: SystemInfo, devices: list[Device], by_device: dict[str, DriverOffer],
+                   log: Log) -> None:
+    """Встроенные в программу драйверы сети — для устройств, которым ничего не нашлось
+    (главный случай: свежая Windows без драйвера Wi-Fi или сетевой карты)."""
+    from .providers import offline
+    if not offline.available():
+        return
+    found = 0
+    for d in devices:
+        if d.instance_id in by_device or d.is_virtual:
+            continue
+        off = offline.find_for_device(d, system)
+        if off:
+            by_device[d.instance_id] = off
+            found += 1
+            log(f"  встроенный драйвер: {d.name} → {off.title}")
+    if found:
+        log(f"Встроенные драйверы сети подходят для устройств: {found}")
 
 
 def catalog_targets(devices: list[Device], by_device: dict[str, DriverOffer], deep: bool) -> list[Device]:
@@ -148,12 +175,12 @@ def unmatched_assessments(offers: list[DriverOffer]) -> list[Assessment]:
 
 def check(from_file: str | None = None, save_to: str | None = None, *,
           offers_file: str | None = None, use_catalog: bool = True, deep: bool = False,
-          log: Log = _noop) -> ScanResult:
+          log: Log = _noop, online: bool = True) -> ScanResult:
     log("Определение оборудования…")
     system, devices = hardware.scan(from_file, save_to)
     log(f"  устройств: {len(devices)}")
     offers, unmatched = find_offers(system, devices, offers_file=offers_file,
-                                    use_catalog=use_catalog, deep=deep, log=log)
+                                    use_catalog=use_catalog, deep=deep, log=log, online=online)
     items = classify.assess_all(devices, offers) + unmatched_assessments(unmatched)
     return ScanResult(system, devices, items, searched=True)
 

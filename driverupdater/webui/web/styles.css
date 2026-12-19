@@ -258,6 +258,33 @@ input:disabled + .switch { opacity: .4; }
 .facts dd { margin: 0; color: var(--text-2); word-break: break-all; user-select: text; }
 .why .actions { margin-top: 12px; display: flex; gap: 8px; flex-wrap: wrap; }
 
+/* Предупреждения под шапкой и в окне подтверждения */
+.notices { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: 12px;
+  background: var(--amber-bg); color: var(--text); border: 1px solid transparent; }
+.notice .ic, .notice-list .ic { flex: none; margin-top: 2px; }
+.notice.n-warn .ic, .notice-list .n-warn .ic { color: var(--amber); }
+.notice.n-info { background: var(--blue-bg); }
+.notice.n-info .ic, .notice-list .n-info .ic { color: var(--accent); }
+.notice.n-block, .notice-list .n-block { background: var(--red-bg); }
+.notice-list .n-block .ic { color: var(--red); }
+.modal-body ul.notice-list li { align-items: flex-start; }
+.offline-hint { display: flex; gap: 8px; align-items: flex-start; margin: 0 0 10px; width: 100%; color: var(--text-2); }
+.offline-hint .ic { color: var(--green); flex: none; margin-top: 2px; }
+
+/* Ссылки в подвале и фокус с клавиатуры */
+.foot-links a { color: var(--muted); text-decoration: underline; text-underline-offset: 2px; }
+.foot-links a:hover { color: var(--accent); }
+.dev-row:focus-visible, .stat:focus-visible, .fold:focus-visible, .foot-links a:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+.settings-list { display: flex; flex-direction: column; gap: 12px; margin: 4px 0 8px; }
+.settings-list .switch-row { align-items: flex-start; white-space: normal; font-size: 14px; color: var(--text); }
+.settings-list .switch-row small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.settings-list .switch { margin-top: 2px; }
+.settings-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0 10px; }
+.intro-steps { margin: 4px 0 10px; padding-left: 20px; }
+.intro-steps li { margin-bottom: 6px; }
+
 /* Плашка обновления программы */
 .update-bar {
   display: flex; align-items: center; gap: 12px; margin-bottom: 14px; padding: 10px 12px 10px 16px;

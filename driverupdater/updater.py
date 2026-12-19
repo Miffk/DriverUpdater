@@ -30,8 +30,24 @@ DOWNLOAD_HOSTS = ("github.com", "objects.githubusercontent.com", "release-assets
 UA = f"DriverUpdater/{__version__}"
 
 
-def _ver(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:4]) or (0,)
+VER_RE = re.compile(r"v?(\d+(?:\.\d+){0,3})(?:[.-]?(a|alpha|b|beta|rc)\.?(\d*))?", re.I)
+_STAGE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "rc": 2}
+
+
+def _ver(v: str) -> tuple:
+    """Сравнимая версия: 0.4.0b1 < 0.4.0b2 < 0.4.0rc1 < 0.4.0 < 0.4.1."""
+    m = VER_RE.match((v or "").strip())
+    if not m:
+        return ((0,), 3, 0)
+    nums = tuple(int(x) for x in m.group(1).split("."))
+    nums = nums + (0,) * (4 - len(nums))
+    if m.group(2):
+        return (nums, _STAGE[m.group(2).lower()], int(m.group(3) or 0))
+    return (nums, 3, 0)  # окончательная версия старше любой тестовой
+
+
+def is_prerelease(v: str) -> bool:
+    return _ver(v)[1] < 3
 
 
 def local_version() -> str:
@@ -54,8 +70,14 @@ def current_exe() -> Path | None:
 
 
 def asset_name() -> str:
+    """Какой файл релиза качать: та же разновидность программы, что запущена сейчас."""
     exe = current_exe()
-    return exe.name if exe and "cli" in exe.name.lower() else "DriverUpdater.exe"
+    name = exe.name.lower() if exe else ""
+    if "cli" in name:
+        return "DriverUpdater-cli.exe"
+    if "offline" in name:
+        return "DriverUpdater-Offline.exe"
+    return "DriverUpdater.exe"
 
 
 def parse_release(data: dict, want: str) -> dict:
@@ -66,7 +88,8 @@ def parse_release(data: dict, want: str) -> dict:
     digest = (asset or {}).get("digest") or ""
     return {
         "version": tag.lstrip("vV"),
-        "available": bool(tag) and is_newer(tag) and not data.get("draft") and not data.get("prerelease"),
+        "available": bool(tag) and is_newer(tag) and not data.get("draft"),
+        "prerelease": bool(data.get("prerelease")) or is_prerelease(tag),
         "notes": data.get("body") or "",
         "page": data.get("html_url") or RELEASES_PAGE,
         "asset": {
@@ -80,7 +103,8 @@ def parse_release(data: dict, want: str) -> dict:
     }
 
 
-TAG_RE = re.compile(r"/releases/tag/(v?\d+(?:\.\d+){1,3})/?$")
+TAG_RE = re.compile(r"/releases/tag/(v?\d+(?:\.\d+){1,3}(?:[a-z]+\d*)?)/?$", re.I)
+API_LIST = f"https://api.github.com/repos/{REPO}/releases?per_page=15"
 
 
 def latest_tag() -> str:
@@ -107,6 +131,7 @@ def from_tag(tag: str, want: str) -> dict:
     return {
         "version": tag.lstrip("vV"),
         "available": is_newer(tag),
+        "prerelease": is_prerelease(tag),
         "notes": notes,
         "page": f"https://github.com/{REPO}/releases/tag/{tag}",
         "asset": {"name": want, "url": f"{base}/{want}", "size": 0, "sha256": "",
@@ -116,12 +141,34 @@ def from_tag(tag: str, want: str) -> dict:
     }
 
 
-def check() -> dict:
+def check(beta: bool | None = None) -> dict:
+    """Последняя версия. beta=True — с учётом тестовых версий (канал для тестировщиков)."""
+    if beta is None:
+        from . import settings
+        beta = bool(settings.load().get("beta"))
+    stable = None
     try:
-        return from_tag(latest_tag(), asset_name())
+        stable = from_tag(latest_tag(), asset_name())
     except (OSError, RuntimeError):
-        # запасной путь — API GitHub (даёт ещё и контрольную сумму от самого GitHub)
-        return parse_release(json.loads(_get(API_LATEST)), asset_name())
+        try:  # запасной путь — API GitHub (даёт ещё и контрольную сумму от самого GitHub)
+            stable = parse_release(json.loads(_get(API_LATEST)), asset_name())
+        except (OSError, ValueError):
+            if not beta:
+                raise
+    if not beta:
+        return stable  # type: ignore[return-value]
+    # Тестовые версии видны только через API: берём самую новую из последних релизов.
+    try:
+        releases = [r for r in json.loads(_get(API_LIST)) if not r.get("draft")]
+    except (OSError, ValueError):
+        releases = []
+    if releases:
+        newest = max(releases, key=lambda r: _ver(str(r.get("tag_name", ""))))
+        if stable is None or _ver(str(newest.get("tag_name", ""))) > _ver(stable["version"]):
+            return parse_release(newest, asset_name())
+    if stable is None:
+        raise RuntimeError("не удалось узнать последнюю версию")
+    return stable
 
 
 def expected_hash(info: dict) -> str:
