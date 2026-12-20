@@ -9,7 +9,7 @@
 
   window.pywebview = {
     api: {
-      get_info: async () => ({ version: '0.4.0', isAdmin: true, isWindows: true, demo: true, busy: false,
+      get_info: async () => ({ version: '1.0.0', isAdmin: true, isWindows: true, demo: true, busy: false,
         edition: window.__MOCK_EDITION__ || 'standard',
         settings: { beta: false, restore_point: true, first_run_done: !window.__MOCK_FIRST_RUN__ } }),
       get_settings: async () => ({ beta: false, restore_point: true, first_run_done: true }),
@@ -40,8 +40,9 @@
             }
             await later(150 * SPEED, () => emit('progress', { key: k, state: 'running', stage: 'verify', message: 'Проверка цифровой подписи' }));
             await later(150 * SPEED, () => emit('progress', { key: k, state: 'running', stage: 'install', message: 'Установка драйвера' }));
-            await later(300 * SPEED, () => emit('progress', { key: k, state: k.endsWith('2') ? 'error' : 'ok',
-              message: k.endsWith('2') ? 'ошибка 0x80070103' : 'установлен' }));
+            const fail = k.endsWith('2') && !window.__MOCK_NO_ERRORS__;  // показать, как выглядит ошибка
+            await later(300 * SPEED, () => emit('progress', { key: k, state: fail ? 'error' : 'ok',
+              message: fail ? 'ошибка 0x80070103' : 'установлен' }));
           }
           await later(200 * SPEED, () => emit('progress', { key: '', state: 'cleanup', stage: 'cleanup', message: '' }));
           await later(300 * SPEED, () => emit('install_done', { results: [], okCount: keys.length - 1, total: keys.length,
