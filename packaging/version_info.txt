@@ -5,11 +5,11 @@ VSVersionInfo(
     StringFileInfo([StringTable('041904B0', [
       StringStruct('CompanyName', 'DriverUpdater'),
       StringStruct('FileDescription', 'DriverUpdater - поиск и установка драйверов'),
-      StringStruct('FileVersion', '0.4.0b3'),
+      StringStruct('FileVersion', '0.4.0b4'),
       StringStruct('InternalName', 'DriverUpdater'),
       StringStruct('OriginalFilename', 'DriverUpdater.exe'),
       StringStruct('ProductName', 'DriverUpdater'),
-      StringStruct('ProductVersion', '0.4.0b3')])]),
+      StringStruct('ProductVersion', '0.4.0b4')])]),
     VarFileInfo([VarStruct('Translation', [0x0419, 1200])])
   ]
 )
