@@ -26,7 +26,10 @@ if os.path.isfile(os.path.join(NETPACK, "manifest.json")):
     off = Analysis([os.path.join(SPECPATH, "gui_entry.py")], pathex=[ROOT],
                    datas=[(WEB, "driverupdater/webui/web"), (ICON, "assets"),
                           (NETPACK, "driverupdater/netpack")] + DATAS,
-                   hiddenimports=["clr"], excludes=EXCLUDES)
+                   # tkinter — для запасного окна, когда на компьютере нет WebView2 и интернета
+                   # (см. driverupdater/webui/fallback.py). В обычный exe не берём — он меньше.
+                   hiddenimports=["clr", "tkinter", "tkinter.ttk", "tkinter.messagebox"],
+                   excludes=[e for e in EXCLUDES if e != "tkinter"])
     off_exe = EXE(PYZ(off.pure), off.scripts, off.binaries, off.datas,
                   name="DriverUpdater-Offline", icon=ICON, version=VERSION,
                   console=False, uac_admin=True, upx=False)

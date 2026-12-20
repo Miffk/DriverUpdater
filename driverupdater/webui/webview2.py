@@ -18,7 +18,9 @@ from .. import installer, powershell
 RUNTIME_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 BOOTSTRAPPER_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 
-MB_YESNO, MB_OK, MB_ICONQUESTION, MB_ICONERROR, IDYES = 0x4, 0x0, 0x20, 0x10, 6
+MB_YESNO, MB_OK, MB_RETRYCANCEL = 0x4, 0x0, 0x5
+MB_ICONQUESTION, MB_ICONERROR, MB_ICONWARNING = 0x20, 0x10, 0x30
+IDYES, IDRETRY = 6, 4
 
 
 def runtime_version() -> str:
@@ -68,21 +70,26 @@ def install_runtime() -> bool:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def ensure() -> bool:
+def ensure(simple_available: bool = False) -> bool:
+    """Спрашивает и ставит WebView2. simple_available — есть запасное окно (Offline-версия):
+    тогда при отказе или ошибке не пугаем, а откроем его."""
     if runtime_version():
         return True
     answer = message_box(
         "Для окна программы нужен компонент Microsoft Edge WebView2.\n"
         "Он входит в Windows 11 и обновлённую Windows 10, но на этом компьютере его нет.\n\n"
-        "Скачать и установить его с сайта Microsoft (около 2 МБ, затем ~150 МБ)?",
+        "Скачать и установить его с сайта Microsoft (около 2 МБ, затем ~150 МБ)?"
+        + ("\n\n«Нет» — откроется упрощённое окно для установки драйверов сети." if simple_available else ""),
         MB_YESNO | MB_ICONQUESTION)
     if answer != IDYES:
-        message_box("Без WebView2 окно программы не откроется.\n"
-                    "Можно пользоваться консольной версией: DriverUpdater-cli.exe.", MB_OK)
+        if not simple_available:
+            message_box("Без WebView2 окно программы не откроется.\n"
+                        "Можно пользоваться консольной версией: DriverUpdater-cli.exe.", MB_OK)
         return False
     if install_runtime():
         return True
     message_box("Не удалось установить WebView2. Проверьте подключение к интернету "
-                "или установите его вручную:\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+                "или установите его вручную:\nhttps://developer.microsoft.com/microsoft-edge/webview2/"
+                + ("\n\nСейчас откроется упрощённое окно." if simple_available else ""),
                 MB_OK | MB_ICONERROR)
     return False

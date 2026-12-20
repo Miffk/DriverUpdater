@@ -80,8 +80,8 @@ jobs:
       - name: Build exe
         run: python -m PyInstaller --noconfirm --clean packaging/DriverUpdater.spec
 
-      - name: "Smoke test: GUI window opens (WebView2) and window-size self-check runs"
-        timeout-minutes: 3
+      - name: "Smoke test: GUI window opens (WebView2), window-size self-check, fallback window"
+        timeout-minutes: 5
         run: |
           $env:DRIVERUPDATER_SELFTEST_OUT = "$PWD\selftest.json"
           $p = Start-Process dist\DriverUpdater.exe -ArgumentList '--selftest' -PassThru -Wait
@@ -90,6 +90,10 @@ jobs:
           if (Test-Path dist\DriverUpdater-Offline.exe) {
             $o = Start-Process dist\DriverUpdater-Offline.exe -ArgumentList '--selftest' -PassThru -Wait
             if ($o.ExitCode -ne 0) { throw "Offline GUI exited with $($o.ExitCode)" }
+            # Запасное окно (tkinter) — для ПК без WebView2 и без интернета.
+            $f = Start-Process dist\DriverUpdater-Offline.exe -ArgumentList '--simple','--selftest' -PassThru -Wait
+            if ($f.ExitCode -ne 0) { throw "Offline fallback window exited with $($f.ExitCode)" }
+            Write-Host "Запасное окно открылось и определило оборудование"
             Write-Host ("DriverUpdater-Offline.exe: {0:N0} МБ" -f ((Get-Item dist\DriverUpdater-Offline.exe).Length / 1MB))
           }
 

@@ -26,18 +26,54 @@ def system_dark_mode() -> bool:
         return False
 
 
+def _simple_window(args) -> int:
+    from . import fallback
+    return fallback.run(Bridge(from_file=args.from_file, offers_file=args.offers_file),
+                         selftest=args.selftest)
+
+
+def _without_webview2(args) -> int | None:
+    """WebView2 нет. None — его поставили, открываем обычное окно; число — код выхода."""
+    from .. import preflight
+    from ..providers import offline
+    from . import fallback
+
+    has_pack, tk = offline.available(), fallback.has_tk()
+    while True:
+        mode = fallback.choose(has_runtime=bool(webview2.runtime_version()),
+                               online=preflight.internet_ok(timeout=4), has_pack=has_pack, tk=tk)
+        diag.log(f"WebView2 нет: режим {mode} (встроенные драйверы: {has_pack}, tkinter: {tk})")
+        if mode == fallback.WEBVIEW:
+            return None
+        if mode == fallback.INSTALL_RUNTIME:
+            can_simple = has_pack and tk
+            if webview2.ensure(simple_available=can_simple):
+                return None
+            return _simple_window(args) if can_simple else 4
+        if mode == fallback.SIMPLE:
+            return _simple_window(args)
+        if webview2.message_box(fallback.NO_INTERNET_TEXT,
+                                webview2.MB_RETRYCANCEL | webview2.MB_ICONWARNING) != webview2.IDRETRY:
+            return 4
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="DriverUpdater")
     p.add_argument("--from-file", help=argparse.SUPPRESS)
     p.add_argument("--offers-file", help=argparse.SUPPRESS)
     p.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--debug", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--simple", action="store_true", help=argparse.SUPPRESS)  # запасное окно (проверка)
     args, _ = p.parse_known_args(argv)
 
     diag.setup()           # журнал в файл и перехват падений
     updater.cleanup_old()  # файл прошлой версии после самообновления
-    if powershell.is_windows() and not webview2.ensure():
-        return 4
+    if args.simple:
+        return _simple_window(args)
+    if powershell.is_windows() and not webview2.runtime_version():
+        code = _without_webview2(args)
+        if code is not None:
+            return code
 
     import webview  # импорт здесь: на машине без WebView2 мы до него не дойдём
 

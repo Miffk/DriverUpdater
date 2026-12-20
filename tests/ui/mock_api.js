@@ -9,7 +9,7 @@
 
   window.pywebview = {
     api: {
-      get_info: async () => ({ version: '1.0.0', isAdmin: true, isWindows: true, demo: true, busy: false,
+      get_info: async () => ({ version: '1.0.1', isAdmin: true, isWindows: true, demo: true, busy: false,
         edition: window.__MOCK_EDITION__ || 'standard',
         settings: { beta: false, restore_point: true, first_run_done: !window.__MOCK_FIRST_RUN__ } }),
       get_settings: async () => ({ beta: false, restore_point: true, first_run_done: true }),
