@@ -112,19 +112,34 @@ def _xml(data: bytes) -> ET.Element:
 
 
 def _cab_xml(data: bytes) -> ET.Element:
-    """Распаковать .cab с одним XML внутри (Dell, HP). Нужен expand.exe из Windows."""
+    """Распаковать .cab с одним XML внутри (Dell, HP).
+
+    Сначала пробуем expand.exe, затем встроенный в Windows 10/11 tar.exe (он тоже умеет .cab,
+    в том числе со сжатием LZX, как у HP)."""
+    if not data.startswith(b"MSCF"):
+        head = data[:120].decode("utf-8", errors="replace").replace("\n", " ")
+        raise RuntimeError(f"сайт производителя вернул не архив ({len(data)} байт: {head!r})")
     tmp = Path(tempfile.mkdtemp(prefix="DriverUpdater_oem_"))
     try:
         cab = tmp / "c.cab"
         cab.write_bytes(data)
-        out = tmp / "x"
-        out.mkdir()
-        subprocess.run([powershell.system_tool("expand.exe"), str(cab), "-F:*", str(out)], capture_output=True, timeout=120,
-                       **powershell.NO_WINDOW)
-        xmls = sorted(out.rglob("*.xml"), key=lambda p: p.stat().st_size, reverse=True)
-        if not xmls:
-            raise RuntimeError("в каталоге производителя нет XML")
-        return _xml(xmls[0].read_bytes())
+        notes = []
+        for n, cmd in enumerate((
+                lambda out: [powershell.system_tool("expand.exe"), str(cab), "-F:*", str(out)],
+                lambda out: [powershell.system_tool("tar.exe"), "-xf", str(cab), "-C", str(out)])):
+            out = tmp / f"x{n}"
+            out.mkdir()
+            try:
+                proc = subprocess.run(cmd(out), capture_output=True, timeout=180, **powershell.NO_WINDOW)
+            except (OSError, subprocess.SubprocessError) as e:
+                notes.append(f"{e}")
+                continue
+            xmls = sorted(out.rglob("*.xml"), key=lambda p: p.stat().st_size, reverse=True)
+            if xmls:
+                return _xml(xmls[0].read_bytes())
+            text = (proc.stdout + proc.stderr).decode("cp866", errors="replace").strip()
+            notes.append(f"код {proc.returncode}: {text[-300:]}")
+        raise RuntimeError("не удалось распаковать каталог производителя: " + " | ".join(notes))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
