@@ -112,7 +112,7 @@ def export_driver(inf: str, dest: Path) -> bool:
     if not inf.lower().startswith("oem"):
         return False
     dest.mkdir(parents=True, exist_ok=True)
-    code, out = _run(["pnputil", "/export-driver", inf, str(dest)])
+    code, out = _run([powershell.system_tool("pnputil.exe"), "/export-driver", inf, str(dest)])
     ok = code in (0, 3010) and any(dest.rglob("*.inf"))
     if not ok:
         diag.log(f"Не удалось сохранить копию {inf}: код {code} {out.strip()[-200:]}")
@@ -212,14 +212,14 @@ def roll_back(entry_id: str, log=diag.log) -> tuple[bool, str]:
         return False, f"Вернуть прежний драйвер нельзя: {why}."
     # 1. Прежний драйвер — обратно в хранилище Windows (если это был сторонний драйвер).
     if e.backup_dir:
-        code, out = _run(["pnputil", "/add-driver", str(Path(e.backup_dir) / "*.inf"), "/subdirs"])
+        code, out = _run([powershell.system_tool("pnputil.exe"), "/add-driver", str(Path(e.backup_dir) / "*.inf"), "/subdirs"])
         log(f"Копия прежнего драйвера добавлена в Windows (код {code})")
     # 2. Новый пакет — убрать с устройств и из хранилища. Windows поставит лучший оставшийся.
-    code, out = _run(["pnputil", "/delete-driver", e.new.inf, "/uninstall", "/force"])
+    code, out = _run([powershell.system_tool("pnputil.exe"), "/delete-driver", e.new.inf, "/uninstall", "/force"])
     log(f"Удаление {e.new.inf}: код {code}")
     if code not in (0, 3010):
         return False, f"Windows не дала удалить новый драйвер (код {code}): {out.strip()[-200:]}"
-    _run(["pnputil", "/scan-devices"], timeout=180)
+    _run([powershell.system_tool("pnputil.exe"), "/scan-devices"], timeout=180)
     try:
         now = current_driver(e.instance_id)
     except Exception:  # noqa: BLE001

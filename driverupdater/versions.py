@@ -21,7 +21,8 @@ def normalize_date(s: str) -> str:
     if not s:
         return ""
     s = s.strip()
-    candidates = [(s[:10], "%Y-%m-%d"), (s.split()[0], "%m/%d/%Y"), (s[:8], "%Y%m%d")]
+    candidates = [(s[:10], "%Y-%m-%d"), (s.split()[0], "%m/%d/%Y"), (s[:8], "%Y%m%d"),
+                  (s, "%B %d, %Y")]  # последнее — как в каталоге Dell: «February 03, 2021»
     for text, fmt in candidates:
         try:
             return datetime.strptime(text, fmt).strftime("%Y-%m-%d")

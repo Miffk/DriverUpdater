@@ -32,8 +32,18 @@ jobs:
         continue-on-error: true
         run: |
           New-Item -ItemType Directory -Force driverupdater/data | Out-Null
-          Invoke-WebRequest https://pci-ids.ucw.cz/v2.2/pci.ids -OutFile driverupdater/data/pci.ids -UseBasicParsing
-          Invoke-WebRequest http://www.linux-usb.org/usb.ids -OutFile driverupdater/data/usb.ids -UseBasicParsing
+          # У каждой базы несколько зеркал: если один сайт недоступен, берём следующий.
+          function Get-Ids($out, $urls) {
+            foreach ($u in $urls) {
+              try { Invoke-WebRequest $u -OutFile $out -UseBasicParsing -TimeoutSec 60; Write-Host "$out <- $u"; return }
+              catch { Write-Host "не удалось: $u ($($_.Exception.Message))" }
+            }
+            throw "не удалось скачать $out ни с одного зеркала"
+          }
+          Get-Ids driverupdater/data/pci.ids @('https://pci-ids.ucw.cz/v2.2/pci.ids',
+            'https://raw.githubusercontent.com/pciutils/pciids/master/pci.ids')
+          Get-Ids driverupdater/data/usb.ids @('http://www.linux-usb.org/usb.ids',
+            'https://usb-ids.gowdy.us/usb.ids', 'https://raw.githubusercontent.com/usbids/usbids/master/usb.ids')
           Get-ChildItem driverupdater/data
           python -c "from driverupdater import ids; print(ids.device_name('pci','10DE','2D04'), '|', ids.vendor_name('usb','0416'))"
 
@@ -104,7 +114,7 @@ jobs:
           python -c "from driverupdater.providers import vendor_tools as v; [print(k, '->', v.find_link(t)) for k, t in v.TOOLS.items()]"
           python -c "import urllib.request as u; from driverupdater.providers import vendor_tools as v; r = u.urlopen(v._request(v.TOOLS['intel'].page), timeout=60); print('intel final:', r.geturl(), r.headers.get('Content-Length'))"
 
-      - name: "Live check: laptop makers' driver catalogs (Lenovo, Dell, HP)"
+      - name: "Live check: laptop makers' driver catalogs (Lenovo, Dell, HP, ASUS)"
         continue-on-error: true
         timeout-minutes: 10
         run: python packaging/check_oem.py

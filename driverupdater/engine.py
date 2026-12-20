@@ -67,7 +67,7 @@ def find_offers(system: SystemInfo, devices: list[Device], *, offers_file: str |
 
 def _check_oem(system: SystemInfo, devices: list[Device], by_device: dict[str, DriverOffer],
                log: Log) -> None:
-    """Ноутбуки Lenovo, Dell, HP: официальный каталог драйверов именно этой модели."""
+    """Ноутбуки Lenovo, Dell, HP, ASUS: официальный каталог драйверов именно этой модели."""
     from .providers import oem
     vendor = oem.vendor_of(system)
     if not vendor:

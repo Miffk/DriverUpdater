@@ -40,12 +40,30 @@ def _env() -> dict:
     Get-AuthenticodeSignature — «CouldNotAutoloadMatchingModule»). Без этой переменной
     PowerShell сам подставит правильные пути.
     """
-    env = dict(os.environ)
-    env.pop("PSModulePath", None)
-    return env
+    # В Windows имена переменных в os.environ хранятся заглавными (PSMODULEPATH), поэтому
+    # сравниваем без учёта регистра.
+    return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+
+def system_tool(name: str) -> str:
+    """Полный путь к программе Windows из System32 (expand.exe, pnputil.exe).
+
+    Просто «expand.exe» искать по PATH нельзя: если установлен Git, там бывает своя
+    программа с тем же именем, которая делает совсем другое.
+    """
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    for sub in ("System32", "Sysnative"):
+        path = os.path.join(root, sub, name)
+        if os.path.isfile(path):
+            return path
+    return name
 
 
 def _exe() -> str:
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or r"C:\Windows"
+    builtin = os.path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    if os.path.isfile(builtin):
+        return builtin
     for name in ("powershell.exe", "powershell", "pwsh.exe", "pwsh"):
         path = shutil.which(name)
         if path:

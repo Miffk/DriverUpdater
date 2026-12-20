@@ -120,7 +120,7 @@ def create_restore_point() -> None:
 
 def backup_drivers(target: str) -> None:
     Path(target).mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["pnputil", "/export-driver", "*", target], capture_output=True, **powershell.NO_WINDOW)
+    proc = subprocess.run([powershell.system_tool("pnputil.exe"), "/export-driver", "*", target], capture_output=True, **powershell.NO_WINDOW)
     if proc.returncode not in (0, PNP_REBOOT):
         raise RuntimeError(_console(proc.stdout)[-1000:])
 
@@ -234,7 +234,7 @@ def download(url: str, dest_dir: Path, hosts: tuple[str, ...] | None = None,
 
 def expand_cab(cab: Path, dest: Path, depth: int = 0) -> None:
     dest.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(["expand.exe", str(cab), "-F:*", str(dest)], capture_output=True, **powershell.NO_WINDOW)
+    proc = subprocess.run([powershell.system_tool("expand.exe"), str(cab), "-F:*", str(dest)], capture_output=True, **powershell.NO_WINDOW)
     if proc.returncode != 0:
         raise RuntimeError(f"не удалось распаковать {cab.name}")
     if depth < 2:  # в каталоге встречаются вложенные .cab
@@ -245,7 +245,7 @@ def expand_cab(cab: Path, dest: Path, depth: int = 0) -> None:
 
 def pnputil_install(folder: Path) -> tuple[int, str]:
     proc = subprocess.run(
-        ["pnputil", "/add-driver", str(folder / "*.inf"), "/subdirs", "/install"],
+        [powershell.system_tool("pnputil.exe"), "/add-driver", str(folder / "*.inf"), "/subdirs", "/install"],
         capture_output=True, **powershell.NO_WINDOW)
     return proc.returncode, _console(proc.stdout)
 
@@ -293,7 +293,7 @@ SOURCE_LOG = {"catalog": "Update Catalog", "nvidia": "NVIDIA", "offline": "Вс�
 
 
 def prepare_oem(a: Assessment, workspace: Path, log: Log, step: Step = _no_step) -> Path:
-    """Драйвер из каталога Lenovo/Dell/HP: скачать с сайта производителя, сверить контрольную
+    """Драйвер из каталога Lenovo/Dell/HP/ASUS: скачать с сайта производителя, сверить контрольную
     сумму из каталога и подпись производителя."""
     from .providers import oem
     off = a.offer
@@ -310,7 +310,7 @@ def prepare_oem(a: Assessment, workspace: Path, log: Log, step: Step = _no_step)
         pkg.url, step)
     step("verify", f"Проверка подписи {pkg.vendor}")
     oem.verify_hashes(exe, pkg)
-    signer = verify_signature(exe, (oem.VENDORS[pkg.vendor]["signer"],))
+    signer = verify_signature(exe, oem.signers(pkg.vendor))
     log(f"    подпись в порядке: {signer.split(',')[0]}")
     return exe
 
@@ -321,7 +321,9 @@ def install_oem(a: Assessment, exe: Path, log: Log, step: Step = _no_step) -> In
     assert off is not None
     pkg = oem.package(off.update_id)
     step("install", f"Установка драйвера {pkg.vendor}")
-    proc = subprocess.run([str(exe), *pkg.silent], capture_output=True, timeout=1800,
+    # В командах Lenovo встречается %PACKAGEPATH% — это папка, куда скачан пакет.
+    args = [re.sub("%PACKAGEPATH%", lambda _: str(exe.parent), x, flags=re.I) for x in pkg.silent]
+    proc = subprocess.run([str(exe), *args], capture_output=True, timeout=1800,
                           cwd=str(exe.parent), **powershell.NO_WINDOW)
     exe.unlink(missing_ok=True)
     code = proc.returncode
